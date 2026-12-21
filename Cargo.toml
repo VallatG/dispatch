@@ -1,12 +1,14 @@
 [package]
 name = "dispatch-proxy"
-version = "0.2.4"
-authors = ["Alexandre Kirszenberg <alex@kirszenberg.com>"]
+version = "0.3.0"
+authors = ["Alexandre Kirszenberg <alex@kirszenberg.com>", "VallatG"]
 edition = "2021"
-description = "A SOCKS proxy that balances traffic between network interfaces."
+rust-version = "1.88"
+description = "A hybrid SOCKS4/5 and HTTP/HTTPS proxy that balances traffic between network interfaces."
 license = "MIT OR Apache-2.0"
-keywords = ["SOCKS", "proxy", "dispatch", "network", "interface"]
-repository = "https://github.com/alexkirsz/dispatch"
+keywords = ["socks", "http-proxy", "proxy", "load-balancer", "network"]
+categories = ["network-programming", "command-line-utilities"]
+repository = "https://github.com/VallatG/dispatch"
 
 [[bin]]
 path = "src/main.rs"
@@ -15,16 +17,9 @@ name = "dispatch"
 [profile.release]
 debug = true
 
-# The profile that 'cargo dist' will build with
-[profile.dist]
-inherits = "release"
-lto = "thin"
-
 [dependencies]
-socksv5 = { version = "0.3", features = ["tokio"], default-features = false }
 tracing = "0.1"
-tracing-futures = "0.2"
-tracing-subscriber = "0.3"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-error = "0.2"
 tracing-appender = "0.2"
 eyre = "0.6"
@@ -34,37 +29,33 @@ tokio = { version = "1", features = [
   "net",
   "rt-multi-thread",
   "io-util",
+  "sync",
+  "time",
+  "signal",
 ] }
 clap = { version = "4", features = ["derive"] }
 network-interface = "2"
 owo-colors = "4"
-tokio-util = "0.7"
-async-trait = "0.1"
 directories = "6"
-percent-encoding = "2"
 term-table = "1"
 sysinfo = "0.34"
+socket2 = "0.5"
 
-# Config for 'cargo dist'
-[workspace.metadata.dist]
-# The preferred cargo-dist version to use in CI (Cargo.toml SemVer syntax)
-cargo-dist-version = "0.0.6"
-# The preferred Rust toolchain to use in CI (rustup toolchain syntax)
-rust-toolchain-version = "1.77.0"
-# CI backends to support (see 'cargo dist generate-ci')
-ci = ["github"]
-# The installers to generate for each app
-installers = ["shell", "powershell"]
-# Target platforms to build apps for (Rust target-triple syntax)
-targets = [
-  "x86_64-unknown-linux-gnu",
-  "x86_64-apple-darwin",
-  "x86_64-pc-windows-msvc",
-  "aarch64-apple-darwin",
-]
-# The archive format to use for windows builds (defaults .zip)
-windows-archive = ".tar.gz"
-# The archive format to use for non-windows builds (defaults .tar.xz)
-unix-archive = ".tar.gz"
-# A namespace to use when publishing this package to the npm registry
-npm-scope = "@alexkirsz"
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_NetworkManagement_IpHelper",
+  "Win32_NetworkManagement_Ndis",
+  "Win32_Networking_WinInet",
+  "Win32_Networking_WinSock",
+  "Win32_System_Console",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Registry",
+  "Win32_System_Threading",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

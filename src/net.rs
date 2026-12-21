@@ -1,20 +1,211 @@
-use network_interface::Addr;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
+
+use network_interface::{Addr, NetworkInterface};
+use socket2::{Domain, Protocol, Socket, Type};
+use tokio::net::{TcpSocket, UdpSocket};
 use tracing::instrument;
 
-use tokio::net::TcpSocket;
-
 #[instrument]
-pub fn bind_socket(addr: IpAddr) -> std::io::Result<TcpSocket> {
+pub fn bind_socket(addr: IpAddr, if_index: Option<u32>) -> std::io::Result<TcpSocket> {
     let socket = match addr {
         IpAddr::V4(_) => TcpSocket::new_v4()?,
         IpAddr::V6(_) => TcpSocket::new_v6()?,
     };
 
     socket.set_reuseaddr(true)?;
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawSocket;
+        disable_socket_inheritance(socket.as_raw_socket());
+    }
+
+    if let Some(idx) = if_index.filter(|&i| i != 0) {
+        apply_tcp_unicast_if(&socket, addr, idx);
+    }
+
     socket.bind((addr, 0).into())?;
 
     Ok(socket)
+}
+
+#[instrument]
+pub fn bind_udp_socket(addr: IpAddr, if_index: Option<u32>) -> std::io::Result<UdpSocket> {
+    let domain = match addr {
+        IpAddr::V4(_) => Domain::IPV4,
+        IpAddr::V6(_) => Domain::IPV6,
+    };
+
+    let socket = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))?;
+    socket.set_reuse_address(true)?;
+    socket.set_nonblocking(true)?;
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawSocket;
+        disable_socket_inheritance(socket.as_raw_socket());
+    }
+
+    if let Some(idx) = if_index.filter(|&i| i != 0) {
+        apply_udp_unicast_if(&socket, addr, idx);
+    }
+
+    socket.bind(&SocketAddr::new(addr, 0).into())?;
+
+    let std_socket: std::net::UdpSocket = socket.into();
+    UdpSocket::from_std(std_socket)
+}
+
+#[cfg(windows)]
+pub fn disable_socket_inheritance(raw_socket: u64) {
+    use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT};
+
+    unsafe {
+        let _ = SetHandleInformation(raw_socket as HANDLE, HANDLE_FLAG_INHERIT, 0);
+    }
+}
+
+#[cfg(windows)]
+fn apply_tcp_unicast_if(socket: &TcpSocket, addr: IpAddr, if_index: u32) {
+    use std::os::windows::io::AsRawSocket;
+    set_windows_unicast_if(socket.as_raw_socket(), addr, if_index);
+}
+
+#[cfg(windows)]
+fn apply_udp_unicast_if(socket: &Socket, addr: IpAddr, if_index: u32) {
+    use std::os::windows::io::AsRawSocket;
+    set_windows_unicast_if(socket.as_raw_socket(), addr, if_index);
+}
+
+#[cfg(windows)]
+fn set_windows_unicast_if(raw_socket: u64, addr: IpAddr, if_index: u32) {
+    use windows_sys::Win32::Networking::WinSock::{
+        setsockopt, WSAGetLastError, IPPROTO_IP, IPPROTO_IPV6, IPV6_UNICAST_IF, IP_UNICAST_IF,
+        SOCKET,
+    };
+
+    // Winsock quirk: IP_UNICAST_IF expects network byte order (big-endian),
+    // whereas IPV6_UNICAST_IF expects host byte order (native-endian).
+    #[allow(clippy::unnecessary_cast)]
+    let (level, optname, bytes) = match addr {
+        IpAddr::V4(_) => (
+            IPPROTO_IP as i32,
+            IP_UNICAST_IF as i32,
+            if_index.to_be_bytes(),
+        ),
+        IpAddr::V6(_) => (
+            IPPROTO_IPV6 as i32,
+            IPV6_UNICAST_IF as i32,
+            if_index.to_ne_bytes(),
+        ),
+    };
+
+    let res = unsafe {
+        setsockopt(
+            raw_socket as SOCKET,
+            level,
+            optname,
+            bytes.as_ptr(),
+            bytes.len() as i32,
+        )
+    };
+
+    if res != 0 {
+        let wsa_err = unsafe { WSAGetLastError() };
+        tracing::debug!(
+            "setsockopt unicast interface binding failed for {} (if_index={}): WSA error {}",
+            addr,
+            if_index,
+            wsa_err
+        );
+    }
+}
+
+#[cfg(unix)]
+fn apply_tcp_unicast_if(socket: &TcpSocket, addr: IpAddr, if_index: u32) {
+    use std::os::unix::io::AsRawFd;
+    set_unix_unicast_if(socket.as_raw_fd(), addr, if_index);
+}
+
+#[cfg(unix)]
+fn apply_udp_unicast_if(socket: &Socket, addr: IpAddr, if_index: u32) {
+    use std::os::unix::io::AsRawFd;
+    set_unix_unicast_if(socket.as_raw_fd(), addr, if_index);
+}
+
+#[cfg(target_os = "linux")]
+fn set_unix_unicast_if(fd: std::os::unix::io::RawFd, addr: IpAddr, if_index: u32) {
+    // SO_BINDTOIFINDEX (Linux 5.7+)
+    const SO_BINDTOIFINDEX: libc::c_int = 62;
+    let idx: libc::c_uint = if_index;
+    let res = unsafe {
+        libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            SO_BINDTOIFINDEX,
+            (&idx as *const libc::c_uint).cast(),
+            std::mem::size_of::<libc::c_uint>() as libc::socklen_t,
+        )
+    };
+    if res != 0 {
+        let err = std::io::Error::last_os_error();
+        tracing::debug!(
+            "SO_BINDTOIFINDEX failed for {} (if_index={}): {}",
+            addr,
+            if_index,
+            err
+        );
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn set_unix_unicast_if(fd: std::os::unix::io::RawFd, addr: IpAddr, if_index: u32) {
+    const IP_BOUND_IF: libc::c_int = 25;
+    const IPV6_BOUND_IF: libc::c_int = 125;
+
+    let (level, optname) = match addr {
+        IpAddr::V4(_) => (libc::IPPROTO_IP, IP_BOUND_IF),
+        IpAddr::V6(_) => (libc::IPPROTO_IPV6, IPV6_BOUND_IF),
+    };
+    let idx: libc::c_uint = if_index;
+    let res = unsafe {
+        libc::setsockopt(
+            fd,
+            level,
+            optname,
+            (&idx as *const libc::c_uint).cast(),
+            std::mem::size_of::<libc::c_uint>() as libc::socklen_t,
+        )
+    };
+    if res != 0 {
+        let err = std::io::Error::last_os_error();
+        tracing::debug!(
+            "IP_BOUND_IF/IPV6_BOUND_IF failed for {} (if_index={}): {}",
+            addr,
+            if_index,
+            err
+        );
+    }
+}
+
+#[cfg(all(
+    unix,
+    not(any(target_os = "linux", target_os = "macos", target_os = "ios"))
+))]
+fn set_unix_unicast_if(_fd: std::os::unix::io::RawFd, _addr: IpAddr, _if_index: u32) {}
+
+#[cfg(not(any(windows, unix)))]
+fn apply_tcp_unicast_if(_socket: &TcpSocket, _addr: IpAddr, _if_index: u32) {}
+
+#[cfg(not(any(windows, unix)))]
+fn apply_udp_unicast_if(_socket: &Socket, _addr: IpAddr, _if_index: u32) {}
+
+pub fn find_interface_index(ip: IpAddr, interfaces: &[NetworkInterface]) -> Option<u32> {
+    interfaces
+        .iter()
+        .find(|iface| iface.addr.iter().any(|addr| addr.ip() == ip))
+        .map(|iface| iface.index)
+        .filter(|&idx| idx != 0)
 }
 
 pub fn get_valid_addresses(addresses: &[Addr]) -> Vec<IpAddr> {
@@ -22,7 +213,7 @@ pub fn get_valid_addresses(addresses: &[Addr]) -> Vec<IpAddr> {
         .iter()
         .map(|addr| addr.ip())
         .filter(|addr| !is_local_address(addr))
-        .filter(|addr| bind_socket(*addr).is_ok())
+        .filter(|addr| bind_socket(*addr, None).is_ok())
         .collect()
 }
 
@@ -46,4 +237,135 @@ fn is_local_address(addr: &IpAddr) -> bool {
     }
 
     false
+}
+
+#[cfg(windows)]
+mod change_watcher {
+    use std::{ffi::c_void, ptr, sync::Arc};
+
+    use tokio::sync::Notify;
+    use windows_sys::Win32::{
+        Foundation::{HANDLE, NO_ERROR},
+        NetworkManagement::IpHelper::{
+            CancelMibChangeNotify2, NotifyIpInterfaceChange, NotifyUnicastIpAddressChange,
+            MIB_IPINTERFACE_ROW, MIB_NOTIFICATION_TYPE, MIB_UNICASTIPADDRESS_ROW,
+        },
+        Networking::WinSock::AF_UNSPEC,
+    };
+
+    pub struct NetworkChangeWatcher {
+        iface_handle: HANDLE,
+        addr_handle: HANDLE,
+        ctx_ptr: *mut Arc<Notify>,
+    }
+
+    // Win32 MIB notification handles can be canceled from any thread, and Arc<Notify> is Send+Sync.
+    unsafe impl Send for NetworkChangeWatcher {}
+
+    unsafe extern "system" fn iface_change_cb(
+        callercontext: *const c_void,
+        _row: *const MIB_IPINTERFACE_ROW,
+        _notificationtype: MIB_NOTIFICATION_TYPE,
+    ) {
+        if !callercontext.is_null() {
+            let notify = &*(callercontext as *const Arc<Notify>);
+            notify.notify_one();
+        }
+    }
+
+    unsafe extern "system" fn addr_change_cb(
+        callercontext: *const c_void,
+        _row: *const MIB_UNICASTIPADDRESS_ROW,
+        _notificationtype: MIB_NOTIFICATION_TYPE,
+    ) {
+        if !callercontext.is_null() {
+            let notify = &*(callercontext as *const Arc<Notify>);
+            notify.notify_one();
+        }
+    }
+
+    impl NetworkChangeWatcher {
+        pub fn start() -> std::io::Result<(Self, Arc<Notify>)> {
+            let notify = Arc::new(Notify::new());
+            let ctx_ptr = Box::into_raw(Box::new(Arc::clone(&notify)));
+
+            let mut iface_handle: HANDLE = ptr::null_mut();
+            let res_if = unsafe {
+                NotifyIpInterfaceChange(
+                    AF_UNSPEC,
+                    Some(iface_change_cb),
+                    ctx_ptr.cast(),
+                    0,
+                    &mut iface_handle,
+                )
+            };
+            if res_if != NO_ERROR {
+                unsafe {
+                    drop(Box::from_raw(ctx_ptr));
+                }
+                return Err(std::io::Error::from_raw_os_error(res_if as i32));
+            }
+
+            let mut addr_handle: HANDLE = ptr::null_mut();
+            let res_addr = unsafe {
+                NotifyUnicastIpAddressChange(
+                    AF_UNSPEC,
+                    Some(addr_change_cb),
+                    ctx_ptr.cast(),
+                    0,
+                    &mut addr_handle,
+                )
+            };
+            if res_addr != NO_ERROR {
+                unsafe {
+                    CancelMibChangeNotify2(iface_handle);
+                    drop(Box::from_raw(ctx_ptr));
+                }
+                return Err(std::io::Error::from_raw_os_error(res_addr as i32));
+            }
+
+            Ok((
+                Self {
+                    iface_handle,
+                    addr_handle,
+                    ctx_ptr,
+                },
+                notify,
+            ))
+        }
+    }
+
+    impl Drop for NetworkChangeWatcher {
+        fn drop(&mut self) {
+            unsafe {
+                // Cancel notifications first: CancelMibChangeNotify2 waits for any in-flight callback.
+                if !self.iface_handle.is_null() {
+                    CancelMibChangeNotify2(self.iface_handle);
+                    self.iface_handle = ptr::null_mut();
+                }
+                if !self.addr_handle.is_null() {
+                    CancelMibChangeNotify2(self.addr_handle);
+                    self.addr_handle = ptr::null_mut();
+                }
+                if !self.ctx_ptr.is_null() {
+                    drop(Box::from_raw(self.ctx_ptr));
+                    self.ctx_ptr = ptr::null_mut();
+                }
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+pub use change_watcher::NetworkChangeWatcher;
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_network_change_watcher_starts_and_drops_cleanly() {
+        let (watcher, _notify) = NetworkChangeWatcher::start().expect("failed to start watcher");
+        drop(watcher);
+    }
 }

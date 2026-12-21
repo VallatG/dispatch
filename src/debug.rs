@@ -1,5 +1,4 @@
 use std::{
-    fs::File,
     path::PathBuf,
     sync::{Arc, Mutex},
 };
@@ -8,7 +7,7 @@ use color_eyre::section::PanicMessage;
 use eyre::{Result, WrapErr};
 use tracing_appender::non_blocking::{NonBlocking, WorkerGuard};
 use tracing_error::ErrorLayer;
-use tracing_subscriber::{fmt, prelude::*};
+use tracing_subscriber::{fmt, prelude::*, EnvFilter};
 
 struct DispatchPanicMessage {
     log_path: Arc<Mutex<Option<PathBuf>>>,
@@ -25,7 +24,7 @@ impl PanicMessage for DispatchPanicMessage {
         writeln!(
             f,
             "{}",
-            "Oh no! dispatch-proxy encountered a critical error and crashed.".red()
+            "Oh no! Dispatch encountered a critical error and crashed.".red()
         )?;
 
         let payload = pi
@@ -50,11 +49,7 @@ impl PanicMessage for DispatchPanicMessage {
         writeln!(f)?;
 
         if let Some(ref log_path) = *self.log_path.lock().unwrap() {
-            writeln!(
-                f,
-                "A complete history of the events that preceded this error is available at {}",
-                log_path.to_string_lossy()
-            )?;
+            writeln!(f, "Logs directory: {}", log_path.to_string_lossy())?;
         }
 
         Ok(())
@@ -62,19 +57,15 @@ impl PanicMessage for DispatchPanicMessage {
 }
 
 fn get_file_writer() -> Result<(PathBuf, NonBlocking, WorkerGuard)> {
-    let project_dirs = directories::ProjectDirs::from("", "", "dispatch-proxy")
-        .ok_or_else(|| eyre::eyre!("Couldn't find the user's home directory"))?;
-    let data_dir = project_dirs.data_local_dir();
-    std::fs::create_dir_all(data_dir).wrap_err("Failed to create data directory")?;
-    let log_path = data_dir.join("logs.txt");
-    let (file_appender, guard) =
-        tracing_appender::non_blocking(File::create(&log_path).wrap_err_with(|| {
-            format!(
-                "Failed to create a log file at {}",
-                log_path.to_string_lossy()
-            )
-        })?);
-    Ok((log_path, file_appender, guard))
+    let log_dir = crate::config::default_logs_dir()?;
+    std::fs::create_dir_all(&log_dir).wrap_err("Failed to create logs directory")?;
+    let file_appender = tracing_appender::rolling::daily(&log_dir, "dispatch.log");
+    let (non_blocking, guard) = tracing_appender::non_blocking(file_appender);
+    Ok((log_dir, non_blocking, guard))
+}
+
+fn default_env_filter(default_level: &str) -> EnvFilter {
+    EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default_level))
 }
 
 fn init_tracing_subscriber_with_appender(appender: NonBlocking) {
@@ -84,6 +75,7 @@ fn init_tracing_subscriber_with_appender(appender: NonBlocking) {
         .with_writer(appender);
 
     tracing_subscriber::registry()
+        .with(default_env_filter("info"))
         .with(fmt_layer)
         .with(ErrorLayer::default())
         .init();
@@ -93,7 +85,15 @@ fn init_tracing_subscriber_with_stdout() {
     let fmt_layer = fmt::layer().with_target(false);
 
     tracing_subscriber::registry()
+        .with(default_env_filter("debug"))
         .with(fmt_layer)
+        .with(ErrorLayer::default())
+        .init();
+}
+
+fn init_tracing_subscriber_disabled() {
+    tracing_subscriber::registry()
+        .with(default_env_filter("off"))
         .with(ErrorLayer::default())
         .init();
 }
@@ -102,10 +102,13 @@ fn init_tracing_subscriber_with_stdout() {
 pub enum LogStrategy {
     File,
     Stdout,
+    Disabled,
 }
 
 pub fn install(log_strategy: LogStrategy) -> Result<Option<WorkerGuard>> {
-    std::env::set_var("RUST_LIB_BACKTRACE", "full");
+    if std::env::var_os("RUST_LIB_BACKTRACE").is_none() {
+        std::env::set_var("RUST_LIB_BACKTRACE", "full");
+    }
 
     let shared_log_path = Arc::new(Mutex::new(None));
 
@@ -126,8 +129,8 @@ pub fn install(log_strategy: LogStrategy) -> Result<Option<WorkerGuard>> {
 
     match log_strategy {
         LogStrategy::File => match get_file_writer() {
-            Ok((log_path, file_appender, guard)) => {
-                shared_log_path.lock().unwrap().replace(log_path);
+            Ok((log_dir, file_appender, guard)) => {
+                shared_log_path.lock().unwrap().replace(log_dir);
 
                 init_tracing_subscriber_with_appender(file_appender);
 
@@ -138,7 +141,7 @@ pub fn install(log_strategy: LogStrategy) -> Result<Option<WorkerGuard>> {
 
                 tracing::error!("{:?}", err);
                 tracing::info!(
-                    "Failed to access the log file, all logs will be reported here instead."
+                    "Failed to access the log directory, all logs will be reported here instead."
                 );
 
                 Ok(None)
@@ -146,6 +149,10 @@ pub fn install(log_strategy: LogStrategy) -> Result<Option<WorkerGuard>> {
         },
         LogStrategy::Stdout => {
             init_tracing_subscriber_with_stdout();
+            Ok(None)
+        }
+        LogStrategy::Disabled => {
+            init_tracing_subscriber_disabled();
             Ok(None)
         }
     }

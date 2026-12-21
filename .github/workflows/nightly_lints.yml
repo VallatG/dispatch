@@ -1,35 +1,37 @@
-on: [push, pull_request]
-
 name: Nightly lints
+
+on:
+  workflow_dispatch:
 
 jobs:
   clippy:
-    name: Clippy
+    name: Clippy (nightly)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout sources
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
-      - name: Install nightly toolchain with clippy available
-        uses: dtolnay/rust-toolchain@master
+      - name: Install nightly toolchain with clippy
+        uses: dtolnay/rust-toolchain@nightly
         with:
-          toolchain: nightly
           components: clippy
 
+      - name: Cache cargo & target directories
+        uses: Swatinem/rust-cache@v2
+
       - name: Run cargo clippy
-        run: cargo clippy -- -D warnings
+        run: cargo clippy --all-targets -- -D warnings
 
   rustfmt:
-    name: Format
+    name: Format (nightly)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout sources
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
-      - name: Install nightly toolchain with rustfmt available
-        uses: dtolnay/rust-toolchain@master
+      - name: Install nightly toolchain with rustfmt
+        uses: dtolnay/rust-toolchain@nightly
         with:
-          toolchain: nightly
           components: rustfmt
 
       - name: Run cargo fmt

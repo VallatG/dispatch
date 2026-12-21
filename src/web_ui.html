@@ -1,0 +1,1721 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Dispatch — Dashboard</title>
+<link rel="icon" type="image/x-icon" href="/favicon.ico" />
+<style>
+  :root {
+    --bg: #0f172a;
+    --panel: #1e293b;
+    --panel-alt: #162032;
+    --border: #334155;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --ok: #22c55e;
+    --warn: #f59e0b;
+    --danger: #ef4444;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.4;
+  }
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px 24px;
+    background: var(--panel-alt);
+    border-bottom: 1px solid var(--border);
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand img { width: 28px; height: 28px; border-radius: 6px; }
+  header h1 { margin: 0; font-size: 18px; letter-spacing: 0.2px; }
+  .sub { font-size: 12px; color: var(--muted); }
+  .header-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .tabs {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 18px;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 10px;
+  }
+  .tab-btn {
+    padding: 7px 14px;
+    border-radius: 8px;
+    font-weight: 600;
+    font-size: 13px;
+  }
+  .tab-btn.active {
+    background: rgba(56,189,248,0.18);
+    border-color: var(--accent);
+    color: #e0f2fe;
+  }
+  main { max-width: 1180px; margin: 0 auto; padding: 20px 24px 48px; }
+  .kpis {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 12px;
+    margin-bottom: 18px;
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px 16px;
+  }
+  .kpi-label { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  .kpi-value { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .section { margin-bottom: 18px; }
+  .section h2 { margin: 0 0 10px; font-size: 14px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); }
+  .section-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+  .section-head h2 { margin: 0; }
+  svg.chart { width: 100%; height: 170px; display: block; background: var(--panel-alt); border-radius: 8px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { padding: 9px 10px; text-align: left; border-bottom: 1px solid var(--border); font-variant-numeric: tabular-nums; }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; }
+  tr:last-child td { border-bottom: none; }
+  .badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .badge-ok { background: rgba(34,197,94,0.16); color: #86efac; }
+  .badge-warn { background: rgba(245,158,11,0.16); color: #fcd34d; }
+  .badge-err { background: rgba(239,68,68,0.16); color: #fca5a5; }
+  .badge-info { background: rgba(56,189,248,0.16); color: #7dd3fc; }
+  .ipv6-advisor {
+    display: none;
+    margin-top: 12px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+  }
+  .ipv6-advisor-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .ipv6-advisor-msg {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    font-size: 12.5px;
+    color: var(--text);
+  }
+  .ipv6-advisor-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .ipv6-probe-list {
+    display: none;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 10px;
+  }
+  .ipv6-probe-chip {
+    font-size: 12px;
+    padding: 4px 9px;
+    border-radius: 6px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .text-ok { color: #86efac; }
+  .text-warn { color: #fcd34d; }
+  .text-err { color: #fca5a5; }
+  button, select, input, textarea {
+    background: var(--panel-alt);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px 10px;
+    font-size: 13px;
+    font-family: inherit;
+  }
+  button, select { cursor: pointer; font-size: 12px; }
+  button:hover, select:hover, input:focus, textarea:focus { border-color: var(--accent); outline: none; }
+  button.primary {
+    background: linear-gradient(135deg, #0284c7, #16a34a);
+    border: none;
+    color: #fff;
+    font-weight: 600;
+    padding: 10px 18px;
+    font-size: 14px;
+  }
+  button.primary:hover { filter: brightness(1.08); }
+  button.active { background: rgba(34,197,94,0.2); border-color: var(--ok); color: #bbf7d0; }
+  button.danger-btn {
+    background: rgba(239,68,68,0.16);
+    border-color: rgba(239,68,68,0.55);
+    color: #fecaca;
+    font-weight: 600;
+  }
+  button.danger-btn:hover {
+    background: rgba(239,68,68,0.28);
+    border-color: var(--danger);
+  }
+  button:disabled, select:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+  button.small { padding: 3px 8px; font-size: 12px; }
+  .weight-ctrl { display: inline-flex; align-items: center; gap: 6px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; margin-top: 8px; color: var(--muted); }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; vertical-align: middle; }
+  .tabs-spacer { flex: 1; }
+  .chart-head-right { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .chart-toggle { display: inline-flex; background: var(--panel-alt); border: 1px solid var(--border); border-radius: 7px; padding: 2px; gap: 2px; }
+  .chart-toggle button { border: none; background: transparent; color: var(--muted); padding: 4px 10px; border-radius: 5px; font-size: 12px; font-weight: 600; }
+  .chart-toggle button.active { background: rgba(56,189,248,0.18); color: #e0f2fe; }
+  .chart-wrap { position: relative; }
+  .chart-wrap svg.chart { height: 190px; cursor: crosshair; }
+  .chart-tooltip {
+    display: none;
+    position: absolute;
+    top: 10px;
+    left: 0;
+    pointer-events: none;
+    background: rgba(15,23,42,0.96);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 7px 10px;
+    font-size: 12px;
+    line-height: 1.45;
+    box-shadow: 0 8px 20px rgba(0,0,0,0.45);
+    min-width: 150px;
+    z-index: 5;
+    font-variant-numeric: tabular-nums;
+  }
+  table.fixed-table { table-layout: fixed; }
+  table.fixed-table th, table.fixed-table td { padding: 8px; }
+  .cell-ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cell-nowrap { white-space: nowrap; }
+  .rate-sub { font-size: 11px; color: var(--muted); line-height: 1.25; }
+  .share-cell { white-space: nowrap; }
+  .share-bar {
+    height: 6px;
+    width: 100%;
+    background: var(--panel-alt);
+    border-radius: 999px;
+    overflow: hidden;
+    margin-bottom: 3px;
+  }
+  .share-bar-fill { height: 100%; border-radius: 999px; transition: width 0.25s ease; }
+  .share-pct { font-size: 11px; color: var(--muted); }
+  .proc-route-sel { padding: 3px 6px; font-size: 12px; width: 100%; max-width: 100%; }
+  .advanced-details {
+    margin-top: 14px;
+    border-top: 1px solid var(--border);
+    padding-top: 12px;
+  }
+  .card > .advanced-details:first-child { margin-top: 0; border-top: none; padding-top: 0; }
+  .advanced-details > summary {
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--muted);
+    user-select: none;
+    list-style: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .advanced-details > summary::-webkit-details-marker { display: none; }
+  .advanced-details > summary::before {
+    content: "\25B8";
+    display: inline-block;
+    transition: transform 0.15s ease;
+    color: var(--accent);
+  }
+  .advanced-details[open] > summary::before { transform: rotate(90deg); }
+  .advanced-details[open] > summary { margin-bottom: 12px; color: var(--text); }
+  .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; }
+  .muted { color: var(--muted); }
+  .banner {
+    display: none;
+    padding: 10px 14px;
+    border-radius: 8px;
+    margin-bottom: 14px;
+    font-size: 13px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .banner-text { flex: 1; }
+  .banner-close {
+    background: transparent;
+    border: none;
+    color: inherit;
+    opacity: 0.75;
+    font-size: 18px;
+    line-height: 1;
+    padding: 0 4px;
+    cursor: pointer;
+  }
+  .banner-close:hover { opacity: 1; border: none; }
+  .error-banner {
+    background: rgba(239,68,68,0.18);
+    border: 1px solid var(--danger);
+    color: #fecaca;
+  }
+  .ok-banner {
+    background: rgba(34,197,94,0.16);
+    border: 1px solid var(--ok);
+    color: #bbf7d0;
+  }
+  .warn-banner {
+    background: rgba(245,158,11,0.14);
+    border: 1px solid rgba(245,158,11,0.6);
+    color: #fde68a;
+  }
+  .onboarding-banner {
+    background: linear-gradient(135deg, rgba(56,189,248,0.16), rgba(34,197,94,0.14));
+    border: 1px solid var(--accent);
+    color: #e0f2fe;
+    padding: 14px 18px;
+  }
+  .onboarding-banner strong { display: block; font-size: 15px; margin-bottom: 4px; }
+  .shortcut-prompt {
+    background: rgba(56,189,248,0.10);
+    border: 1px solid rgba(56,189,248,0.45);
+    color: var(--text);
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+  .shortcut-prompt-text { display: flex; flex-direction: column; gap: 2px; }
+  .shortcut-prompt-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .form-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 12px;
+  }
+  .field { display: flex; flex-direction: column; gap: 5px; }
+  .field label { font-size: 12px; color: var(--muted); }
+  .field input[type="text"], .field input[type="number"], .field input[type="password"], .field textarea, .field select {
+    width: 100%;
+  }
+  .checks {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+    gap: 10px;
+    margin-top: 12px;
+  }
+  .check-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    cursor: pointer;
+    background: var(--panel-alt);
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+  }
+  .save-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-top: 16px;
+  }
+  textarea { min-height: 76px; resize: vertical; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; }
+  kbd {
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 1px 6px;
+    font-size: 12px;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  }
+  .stopped-screen {
+    display: none;
+    min-height: 100vh;
+    padding: 24px;
+    align-items: center;
+    justify-content: center;
+  }
+  .stopped-card {
+    max-width: 460px;
+    width: 100%;
+    text-align: center;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 32px 28px;
+  }
+  .stopped-icon {
+    width: 56px;
+    height: 56px;
+    margin: 0 auto 16px;
+    border-radius: 50%;
+    background: rgba(34,197,94,0.16);
+    border: 1px solid rgba(34,197,94,0.45);
+    color: #86efac;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .stopped-card h1 {
+    margin: 0 0 10px;
+    font-size: 20px;
+  }
+  .stopped-card p {
+    margin: 0 0 10px;
+    font-size: 14px;
+    color: var(--text);
+  }
+  .stopped-hint {
+    font-size: 12px;
+    color: var(--muted);
+    margin-top: 12px;
+    min-height: 16px;
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <img src="/favicon.ico" alt="Dispatch" />
+    <div>
+      <h1>Dispatch</h1>
+      <div class="sub" id="listenInfo">Loading...</div>
+    </div>
+  </div>
+  <div class="header-controls">
+    <label class="sub" for="strategySelect">Strategy</label>
+    <select id="strategySelect">
+      <option value="adaptive">adaptive (auto by throughput &amp; latency)</option>
+      <option value="smooth-wrr">smooth-wrr (interleaved by weight)</option>
+      <option value="least-conn">least-conn (fewest active connections)</option>
+      <option value="wrr">wrr (classic bursts)</option>
+    </select>
+    <button id="sysProxyBtn" type="button">Windows Proxy: ...</button>
+    <button id="stopAppBtn" type="button" class="danger-btn" title="Shut down Dispatch cleanly">Stop</button>
+  </div>
+</header>
+
+<main>
+  <div class="tabs">
+    <button id="tabDashboard" class="tab-btn active" type="button" onclick="switchTab('dashboard')">Dashboard</button>
+    <button id="tabConfig" class="tab-btn" type="button" onclick="switchTab('config')">Configuration</button>
+    <span class="tabs-spacer"></span>
+    <button id="resetStatsBtn" class="small" type="button" title="Reset session counters and chart history">Reset stats</button>
+  </div>
+
+  <div id="onboardingBanner" class="banner onboarding-banner">
+    <div>
+      <strong>Welcome to Dispatch!</strong>
+      Select at least two network connections below (for example your USB tethered phone and Ethernet), adjust their weights, then click <em>Save and start</em>. Settings are automatically persisted in your local AppData folder.
+    </div>
+  </div>
+
+  <div id="errBanner" class="banner error-banner">
+    <span class="banner-text"></span>
+    <button type="button" class="banner-close" aria-label="Dismiss" onclick="showError('')">&times;</button>
+  </div>
+  <div id="okBanner" class="banner ok-banner">
+    <span class="banner-text"></span>
+    <button type="button" class="banner-close" aria-label="Dismiss" onclick="showOk('')">&times;</button>
+  </div>
+
+  <!-- DASHBOARD VIEW -->
+  <div id="viewDashboard">
+    <div id="singleIfaceBanner" class="banner warn-banner"></div>
+    <div id="shortcutPromptBanner" class="banner shortcut-prompt">
+      <div class="shortcut-prompt-text">
+        <strong id="shortcutPromptTitle">Launch Dispatch from Windows Start Menu?</strong>
+        <span id="shortcutPromptDesc" class="sub"></span>
+      </div>
+      <div class="shortcut-prompt-actions">
+        <button id="installShortcutBtn" type="button" class="primary small">Add shortcut</button>
+        <button id="dismissShortcutBtn" type="button" class="small">Later</button>
+      </div>
+    </div>
+    <div class="kpis">
+      <div class="card">
+        <div class="kpi-label">Total download</div>
+        <div class="kpi-value" id="kpiDl">0 B/s</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">Total upload</div>
+        <div class="kpi-value" id="kpiUl">0 B/s</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">Active connections</div>
+        <div class="kpi-value" id="kpiActive">0</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">Cumulative volume (DL / UL)</div>
+        <div class="kpi-value" id="kpiBytes" style="font-size:17px;">0 B / 0 B</div>
+      </div>
+    </div>
+
+    <div class="card section">
+      <div class="section-head">
+        <h2>Real-time throughput (60 s)</h2>
+        <div class="chart-head-right">
+          <span id="chartStats" class="sub"></span>
+          <div class="chart-toggle" role="group" aria-label="Chart direction">
+            <button id="chartModeDl" type="button" class="active">Download</button>
+            <button id="chartModeUl" type="button">Upload</button>
+          </div>
+        </div>
+      </div>
+      <div class="chart-wrap">
+        <svg id="chart" class="chart" viewBox="0 0 800 190" preserveAspectRatio="none"></svg>
+        <div id="chartTooltip" class="chart-tooltip"></div>
+      </div>
+      <div id="legend" class="legend"></div>
+    </div>
+
+    <div class="card section">
+      <h2>Network interfaces</h2>
+      <div style="overflow-x:auto;">
+        <table id="ifaceTable" class="fixed-table" style="min-width: 980px;">
+          <colgroup>
+            <col style="width:13%;" />
+            <col style="width:13%;" />
+            <col style="width:10%;" />
+            <col style="width:9%;" />
+            <col style="width:6%;" />
+            <col style="width:11%;" />
+            <col style="width:11%;" />
+            <col style="width:8%;" />
+            <col style="width:12%;" />
+            <col style="width:7%;" />
+          </colgroup>
+          <thead>
+            <tr>
+              <th>Interface</th>
+              <th>IP</th>
+              <th>State</th>
+              <th>Share</th>
+              <th>Active</th>
+              <th>DL</th>
+              <th>UL</th>
+              <th>TCP Latency</th>
+              <th>Weight</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody id="ifaceBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card section">
+      <h2>Source applications</h2>
+      <div style="overflow-x:auto;">
+        <table id="sourceTable" class="fixed-table" style="min-width: 940px;">
+          <colgroup>
+            <col style="width:17%;" />
+            <col style="width:6%;" />
+            <col style="width:10%;" />
+            <col style="width:10%;" />
+            <col style="width:10%;" />
+            <col style="width:10%;" />
+            <col style="width:16%;" />
+            <col style="width:21%;" />
+          </colgroup>
+          <thead>
+            <tr>
+              <th>Process</th>
+              <th>Active</th>
+              <th>DL</th>
+              <th>Total DL</th>
+              <th>UL</th>
+              <th>Total UL</th>
+              <th>Routing</th>
+              <th>Last host</th>
+            </tr>
+          </thead>
+          <tbody id="sourceBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- CONFIG VIEW -->
+  <div id="viewConfig" style="display:none;">
+    <div class="card section">
+      <div class="section-head">
+        <h2>1. Network interfaces to combine</h2>
+        <button type="button" class="small" onclick="loadInterfaces()">Refresh interfaces</button>
+      </div>
+      <div class="sub" style="margin-bottom:10px;">
+        Config file: <span class="mono" id="cfgPathLabel">...</span>
+      </div>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:42px;">Enabled</th>
+              <th>Interface name</th>
+              <th>IP addresses</th>
+              <th style="width:110px;">Weight</th>
+            </tr>
+          </thead>
+          <tbody id="cfgIfacesBody"></tbody>
+        </table>
+      </div>
+      <div class="field" style="margin-top:12px;">
+        <label for="cfgExtraAddrs">Additional entries (IPs or offline interfaces, format <code>address/weight</code>, 1 per line)</label>
+        <textarea id="cfgExtraAddrs" placeholder="e.g. Ethernet 2/7"></textarea>
+      </div>
+      <div id="cfgSingleIfaceWarn" class="banner warn-banner" style="margin-top:12px; margin-bottom:0;"></div>
+    </div>
+
+    <div class="card section">
+      <h2>2. General settings</h2>
+      <div class="form-grid">
+        <div class="field">
+          <label for="cfgStrategy">Load-balancing strategy</label>
+          <select id="cfgStrategy">
+            <option value="adaptive">adaptive (auto by throughput &amp; latency)</option>
+            <option value="smooth-wrr">smooth-wrr (interleaved by weight)</option>
+            <option value="least-conn">least-conn (fewest active connections)</option>
+            <option value="wrr">wrr (classic bursts)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="cfgIp">Proxy listen IP</label>
+          <input id="cfgIp" type="text" value="127.0.0.1" />
+        </div>
+        <div class="field">
+          <label for="cfgPort">Proxy port</label>
+          <input id="cfgPort" type="number" min="1" max="65535" value="1080" />
+        </div>
+      </div>
+
+      <div class="checks">
+        <label class="check-item"><input id="cfgSysProxy" type="checkbox" /> Enable Windows system proxy</label>
+        <label class="check-item"><input id="cfgTray" type="checkbox" /> System tray icon (restart required)</label>
+        <label class="check-item"><input id="cfgIpv4Only" type="checkbox" /> IPv4 only</label>
+        <label class="check-item" id="cfgShortcutWrap"><input id="cfgShortcut" type="checkbox" /> <span id="cfgShortcutLabel">Shortcut: Windows Start Menu</span></label>
+      </div>
+
+      <div id="ipv6Advisor" class="ipv6-advisor">
+        <div class="ipv6-advisor-row">
+          <div class="ipv6-advisor-msg">
+            <span id="ipv6AdvisorBadge" class="badge badge-info"></span>
+            <span id="ipv6AdvisorText" class="muted"></span>
+          </div>
+          <div class="ipv6-advisor-actions">
+            <button id="applyIpv4RecBtn" type="button" class="small" style="display:none;"></button>
+            <button id="testIpv6Btn" type="button" class="small">Test IPv6</button>
+          </div>
+        </div>
+        <div id="ipv6ProbeDetails" class="ipv6-probe-list"></div>
+      </div>
+
+      <details id="cfgAdvancedTuning" class="advanced-details">
+        <summary>Advanced tuning &amp; limits</summary>
+        <div class="form-grid">
+          <div class="field">
+            <label for="cfgWebUiPort">Web UI port (restart required)</label>
+            <input id="cfgWebUiPort" type="number" min="1" max="65535" value="9090" />
+          </div>
+          <div class="field">
+            <label for="cfgConnectTimeout">Connect timeout (s)</label>
+            <input id="cfgConnectTimeout" type="number" min="1" value="10" />
+          </div>
+          <div class="field">
+            <label for="cfgIdleTimeout">Idle timeout (s, 0 = off)</label>
+            <input id="cfgIdleTimeout" type="number" min="0" value="300" />
+          </div>
+          <div class="field">
+            <label for="cfgMaxConns">Max connections (0 = unlimited)</label>
+            <input id="cfgMaxConns" type="number" min="0" value="1024" />
+          </div>
+          <div class="field">
+            <label for="cfgRefreshInterval">Interface refresh (s, 0 = off)</label>
+            <input id="cfgRefreshInterval" type="number" min="0" value="15" />
+          </div>
+          <div class="field">
+            <label for="cfgStatsInterval">Console stats (s, 0 = off)</label>
+            <input id="cfgStatsInterval" type="number" min="0" value="5" />
+          </div>
+          <div class="field">
+            <label for="cfgHealthTarget">TCP health-check target</label>
+            <input id="cfgHealthTarget" type="text" value="1.1.1.1:443" />
+          </div>
+        </div>
+        <div class="checks">
+          <label class="check-item"><input id="cfgNoLogFile" type="checkbox" /> Disable disk log files</label>
+          <label class="check-item"><input id="cfgStickyHosts" type="checkbox" /> Global sticky (same IP per domain)</label>
+          <label class="check-item"><input id="cfgWinHttp" type="checkbox" /> Sync WinHTTP (Admin)</label>
+        </div>
+      </details>
+    </div>
+
+    <div class="card section">
+      <details id="cfgAdvancedRouting" class="advanced-details">
+        <summary>3. Advanced routing, bypass &amp; proxy authentication</summary>
+        <div class="form-grid">
+          <div class="field">
+            <label for="cfgStickyDomains">Sticky domains (1 per line)</label>
+            <textarea id="cfgStickyDomains" placeholder="*.cloudflare.com&#10;*.paypal.com"></textarea>
+          </div>
+          <div class="field">
+            <label for="cfgStickyProcs">Sticky processes (1 per line)</label>
+            <textarea id="cfgStickyProcs" placeholder="msedge.exe"></textarea>
+          </div>
+          <div class="field">
+            <label for="cfgRoutes">Domain pin rules (<code>pattern=interface</code>)</label>
+            <textarea id="cfgRoutes" placeholder="*.example.com=Ethernet"></textarea>
+          </div>
+          <div class="field">
+            <label for="cfgProcRoutes">Process pin rules (<code>process=interface</code>)</label>
+            <textarea id="cfgProcRoutes" placeholder="Discord.exe=Ethernet"></textarea>
+          </div>
+        </div>
+        <div class="field" style="margin-top:12px;">
+          <label for="cfgBypass">Windows proxy bypass list (<code>;</code> separated)</label>
+          <input id="cfgBypass" type="text" value="localhost;127.0.0.1;192.168.*;10.*;<local>" />
+        </div>
+        <div class="form-grid" style="margin-top:12px;">
+          <div class="field">
+            <label for="cfgUser">Proxy auth — Username (optional)</label>
+            <input id="cfgUser" type="text" autocomplete="off" />
+          </div>
+          <div class="field">
+            <label for="cfgPass">Proxy auth — Password (optional)</label>
+            <input id="cfgPass" type="password" autocomplete="off" />
+          </div>
+        </div>
+      </details>
+    </div>
+
+    <div class="save-bar">
+      <span class="sub">Interfaces, strategy, and routing rules apply immediately without restarting.</span>
+      <button id="saveCfgBtn" type="button" class="primary" onclick="saveConfig()">Save configuration</button>
+    </div>
+  </div>
+</main>
+
+<section id="viewStopped" class="stopped-screen" aria-live="polite">
+  <div class="stopped-card">
+    <div class="stopped-icon" aria-hidden="true">
+      <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M20 6 9 17l-5-5" />
+      </svg>
+    </div>
+    <h1>Dispatch is stopped</h1>
+    <p>The application exited cleanly and the Windows system proxy has been restored.</p>
+    <p class="muted">You can now close this page (<kbd>Ctrl+W</kbd> or the tab close button).</p>
+    <button id="closeTabBtn" type="button" class="primary" style="margin-top: 12px;">Close tab</button>
+    <div id="closeTabHint" class="stopped-hint"></div>
+  </div>
+</section>
+
+<script>
+const COLORS = ["#38bdf8", "#22c55e", "#f59e0b", "#a78bfa", "#fb7185", "#2dd4bf"];
+
+let currentSysProxy = false;
+let currentCfg = null;
+let detectedInterfaces = [];
+let isOnboarding = false;
+let activeTab = "dashboard";
+let isStopping = false;
+let shortcutInfo = null;
+let ipv6ProbeResult = null;
+let hadCommError = false;
+let chartMode = "dl";
+let lastStatusData = null;
+let lastChartState = null;
+
+function fmtUptime(secs) {
+  const s = Math.max(0, Math.floor(Number(secs) || 0));
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  if (d > 0) return `${d}d ${String(h).padStart(2, "0")}h ${String(m).padStart(2, "0")}m`;
+  if (h > 0) return `${h}h ${String(m).padStart(2, "0")}m ${String(sec).padStart(2, "0")}s`;
+  if (m > 0) return `${m}m ${String(sec).padStart(2, "0")}s`;
+  return `${sec}s`;
+}
+
+function fmtBytes(b) {
+  if (b >= 1073741824) return (b / 1073741824).toFixed(2) + " GiB";
+  if (b >= 1048576) return (b / 1048576).toFixed(2) + " MiB";
+  if (b >= 1024) return (b / 1024).toFixed(1) + " KiB";
+  return Math.round(b) + " B";
+}
+
+function fmtRate(bps) {
+  if (bps >= 1073741824) return (bps / 1073741824).toFixed(2) + " GB/s";
+  if (bps >= 1048576) return (bps / 1048576).toFixed(2) + " MB/s";
+  if (bps >= 1024) return (bps / 1024).toFixed(1) + " KB/s";
+  return Math.round(bps) + " B/s";
+}
+
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, c => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;"
+  }[c]));
+}
+
+function showError(msg) {
+  const el = document.getElementById("errBanner");
+  const txt = el.querySelector(".banner-text");
+  if (!msg) { el.style.display = "none"; if (txt) txt.textContent = ""; return; }
+  if (txt) txt.textContent = msg;
+  el.style.display = "flex";
+}
+
+function showOk(msg) {
+  const el = document.getElementById("okBanner");
+  const txt = el.querySelector(".banner-text");
+  if (!msg) { el.style.display = "none"; if (txt) txt.textContent = ""; return; }
+  if (txt) txt.textContent = msg;
+  el.style.display = "flex";
+}
+
+function shouldPollDashboard() {
+  return !isStopping && !document.hidden && activeTab === "dashboard";
+}
+
+function syncRefreshTimer(immediate = false) {
+  if (shouldPollDashboard()) {
+    if (immediate) refresh();
+    if (refreshTimer === null) {
+      refreshTimer = setInterval(refresh, 1000);
+    }
+  } else if (refreshTimer !== null) {
+    clearInterval(refreshTimer);
+    refreshTimer = null;
+  }
+}
+
+function switchTab(tab) {
+  activeTab = tab;
+  document.getElementById("viewDashboard").style.display = tab === "dashboard" ? "block" : "none";
+  document.getElementById("viewConfig").style.display = tab === "config" ? "block" : "none";
+  document.getElementById("tabDashboard").classList.toggle("active", tab === "dashboard");
+  document.getElementById("tabConfig").classList.toggle("active", tab === "config");
+  document.getElementById("resetStatsBtn").style.display = tab === "dashboard" ? "inline-block" : "none";
+  syncRefreshTimer(tab === "dashboard");
+  if (tab === "config") {
+    loadConfigAndInterfaces();
+  }
+}
+
+async function postJson(url, body) {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data.error || ("HTTP " + res.status));
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+function parseAddrSpec(spec) {
+  const idx = spec.lastIndexOf("/");
+  if (idx === -1) return { name: spec.trim(), weight: 1 };
+  const w = parseInt(spec.slice(idx + 1), 10);
+  if (!isNaN(w) && w >= 1) return { name: spec.slice(0, idx).trim(), weight: w };
+  return { name: spec.trim(), weight: 1 };
+}
+
+function renderConfigInterfaces(selectedMap) {
+  const tbody = document.getElementById("cfgIfacesBody");
+  if (!detectedInterfaces.length) {
+    tbody.innerHTML = '<tr><td colspan="4" class="muted">No interface detected.</td></tr>';
+    return;
+  }
+  tbody.innerHTML = detectedInterfaces.map((iface, idx) => {
+    const keyLower = iface.name.toLowerCase();
+    const matched = selectedMap.get(keyLower);
+    const checked = matched ? "checked" : "";
+    const weight = matched ? matched.weight : 1;
+    const ips = [...iface.ipv4s, ...iface.ipv6s].join(", ");
+    return `<tr>
+      <td><input type="checkbox" class="iface-chk" data-idx="${idx}" ${checked} /></td>
+      <td><strong>${esc(iface.name)}</strong></td>
+      <td class="mono muted">${esc(ips)}</td>
+      <td><input type="number" class="iface-weight" data-idx="${idx}" min="1" max="100" value="${weight}" style="width:76px;" /></td>
+    </tr>`;
+  }).join("");
+}
+
+function updateConfigSingleIfaceWarning() {
+  const checkedCount = document.querySelectorAll(".iface-chk:checked").length;
+  const extraCount = splitLines("cfgExtraAddrs").length;
+  const total = checkedCount + extraCount;
+  const el = document.getElementById("cfgSingleIfaceWarn");
+  if (total === 1) {
+    el.textContent = "Only one interface is selected: Dispatch will run, but won't aggregate multiple connections. Select at least 2 interfaces to combine speeds.";
+    el.style.display = "block";
+  } else {
+    el.style.display = "none";
+  }
+}
+
+function collectSelectedAddresses() {
+  const addresses = [];
+  document.querySelectorAll(".iface-chk").forEach(chk => {
+    if (!chk.checked) return;
+    const idx = parseInt(chk.dataset.idx, 10);
+    const iface = detectedInterfaces[idx];
+    if (!iface) return;
+    const weightInput = document.querySelector(`.iface-weight[data-idx="${idx}"]`);
+    const weight = Math.max(1, parseInt(weightInput ? weightInput.value : "1", 10) || 1);
+    addresses.push(`${iface.name}/${weight}`);
+  });
+  for (const extra of splitLines("cfgExtraAddrs")) {
+    addresses.push(extra);
+  }
+  return addresses;
+}
+
+function computePassiveIpv6Advice() {
+  const seen = new Map();
+  document.querySelectorAll(".iface-chk:checked").forEach(chk => {
+    const idx = parseInt(chk.dataset.idx, 10);
+    const iface = detectedInterfaces[idx];
+    if (!iface) return;
+    seen.set(iface.name.toLowerCase(), {
+      hasV4: (iface.ipv4s && iface.ipv4s.length > 0),
+      hasV6: (iface.ipv6s && iface.ipv6s.length > 0),
+    });
+  });
+  for (const raw of splitLines("cfgExtraAddrs")) {
+    const parsed = parseAddrSpec(raw);
+    const key = parsed.name.toLowerCase();
+    if (!key) continue;
+    const found = detectedInterfaces.find(i => i.name.toLowerCase() === key);
+    if (found) {
+      seen.set(found.name.toLowerCase(), {
+        hasV4: (found.ipv4s && found.ipv4s.length > 0),
+        hasV6: (found.ipv6s && found.ipv6s.length > 0),
+      });
+    } else if (/^\d{1,3}(\.\d{1,3}){3}$/.test(parsed.name)) {
+      seen.set(key, { hasV4: true, hasV6: false });
+    } else if (parsed.name.includes(":")) {
+      seen.set(key, { hasV4: false, hasV6: true });
+    } else {
+      seen.set(key, { hasV4: false, hasV6: false });
+    }
+  }
+
+  const totalCount = seen.size;
+  if (totalCount === 0) return null;
+
+  let v4Count = 0;
+  let v6Count = 0;
+  for (const entry of seen.values()) {
+    if (entry.hasV4) v4Count += 1;
+    if (entry.hasV6) v6Count += 1;
+  }
+
+  if (v6Count === 0) {
+    return {
+      totalCount,
+      v4Count,
+      v6Count,
+      recommendation: "enable_ipv4_only",
+      reason: "None of your selected interfaces have a global IPv6 address.",
+    };
+  }
+  if (v6Count === 1 && v4Count >= 2) {
+    return {
+      totalCount,
+      v4Count,
+      v6Count,
+      recommendation: "enable_ipv4_only",
+      reason: `Only 1 of ${totalCount} selected interfaces has IPv6, so IPv6 cannot be aggregated.`,
+    };
+  }
+  if (v6Count === 1) {
+    return {
+      totalCount,
+      v4Count,
+      v6Count,
+      recommendation: "optional",
+      reason: "Only 1 selected interface has IPv6 (dual-stack is fine if you need IPv6-only hosts).",
+    };
+  }
+  return {
+    totalCount,
+    v4Count,
+    v6Count,
+    recommendation: "keep_dual_stack",
+    reason: `${v6Count} selected interfaces have IPv6. Click "Test IPv6" to verify real connectivity and latency.`,
+  };
+}
+
+function fmtProbeSide(label, ep) {
+  if (!ep) return `${label}: <span class="muted">none</span>`;
+  if (ep.reachable) {
+    const ms = (ep.latency_ms !== null && ep.latency_ms !== undefined) ? `${ep.latency_ms} ms` : "ok";
+    return `${label}: <span class="text-ok">${esc(ms)}</span>`;
+  }
+  const errText = ep.error ? ` (${esc(ep.error)})` : "";
+  return `${label}: <span class="text-err">failed${errText}</span>`;
+}
+
+function updateIpv6Advisor() {
+  const wrap = document.getElementById("ipv6Advisor");
+  const badge = document.getElementById("ipv6AdvisorBadge");
+  const text = document.getElementById("ipv6AdvisorText");
+  const applyBtn = document.getElementById("applyIpv4RecBtn");
+  const details = document.getElementById("ipv6ProbeDetails");
+  const checked = document.getElementById("cfgIpv4Only").checked;
+
+  const advice = ipv6ProbeResult || computePassiveIpv6Advice();
+  if (!advice) {
+    wrap.style.display = "none";
+    return;
+  }
+
+  wrap.style.display = "block";
+  const prefix = ipv6ProbeResult ? "Active test — " : "";
+  text.textContent = prefix + advice.reason;
+
+  badge.className = "badge";
+  if (advice.recommendation === "enable_ipv4_only") {
+    badge.textContent = "IPv4 only recommended";
+    badge.classList.add(checked ? "badge-ok" : "badge-warn");
+  } else if (advice.recommendation === "keep_dual_stack") {
+    badge.textContent = "Dual-stack ready";
+    badge.classList.add(checked ? "badge-info" : "badge-ok");
+  } else {
+    badge.textContent = "IPv6 optional";
+    badge.classList.add("badge-info");
+  }
+
+  if (advice.recommendation === "enable_ipv4_only" && !checked) {
+    applyBtn.textContent = "Check IPv4 only";
+    applyBtn.dataset.target = "1";
+    applyBtn.style.display = "inline-block";
+  } else if (advice.recommendation === "keep_dual_stack" && checked) {
+    applyBtn.textContent = "Uncheck IPv4 only";
+    applyBtn.dataset.target = "0";
+    applyBtn.style.display = "inline-block";
+  } else {
+    applyBtn.style.display = "none";
+  }
+
+  if (ipv6ProbeResult && Array.isArray(ipv6ProbeResult.results)) {
+    const chips = ipv6ProbeResult.results.map(r =>
+      `<span class="ipv6-probe-chip"><strong>${esc(r.name)}</strong> · ${fmtProbeSide("IPv4", r.ipv4)} · ${fmtProbeSide("IPv6", r.ipv6)}</span>`
+    );
+    if (Array.isArray(ipv6ProbeResult.missing) && ipv6ProbeResult.missing.length) {
+      chips.push(
+        `<span class="ipv6-probe-chip text-warn">Skipped: ${esc(ipv6ProbeResult.missing.join(", "))}</span>`
+      );
+    }
+    details.innerHTML = chips.join("");
+    details.style.display = chips.length ? "flex" : "none";
+  } else {
+    details.innerHTML = "";
+    details.style.display = "none";
+  }
+}
+
+async function testIpv6() {
+  showError("");
+  const addresses = collectSelectedAddresses();
+  if (!addresses.length) {
+    showError("Select at least one interface to test.");
+    return;
+  }
+
+  const btn = document.getElementById("testIpv6Btn");
+  btn.disabled = true;
+  btn.textContent = "Testing...";
+  try {
+    ipv6ProbeResult = await postJson("/api/probe-ipv6", { addresses });
+    updateIpv6Advisor();
+  } catch (err) {
+    showError("IPv6 test failed: " + err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Test IPv6";
+  }
+}
+
+async function loadInterfaces() {
+  try {
+    const res = await fetch("/api/interfaces");
+    detectedInterfaces = await res.json();
+    const selectedMap = new Map();
+    const extras = [];
+    const addrList = (currentCfg && currentCfg.addresses) || [];
+    for (const raw of addrList) {
+      const parsed = parseAddrSpec(raw);
+      const found = detectedInterfaces.find(i => i.name.toLowerCase() === parsed.name.toLowerCase());
+      if (found) selectedMap.set(found.name.toLowerCase(), parsed);
+      else extras.push(raw);
+    }
+    renderConfigInterfaces(selectedMap);
+    document.getElementById("cfgExtraAddrs").value = extras.join("\n");
+    ipv6ProbeResult = null;
+    updateConfigSingleIfaceWarning();
+    updateIpv6Advisor();
+  } catch (e) {
+    showError("Failed to load interfaces: " + e.message);
+  }
+}
+
+function syncShortcutUi(info) {
+  shortcutInfo = info || null;
+  const wrap = document.getElementById("cfgShortcutWrap");
+  const chk = document.getElementById("cfgShortcut");
+  const lbl = document.getElementById("cfgShortcutLabel");
+  const banner = document.getElementById("shortcutPromptBanner");
+
+  if (!info || !info.supported) {
+    wrap.style.display = "none";
+    banner.style.display = "none";
+    return;
+  }
+
+  wrap.style.display = "flex";
+  wrap.title = info.path || "";
+  chk.checked = !!info.installed;
+  lbl.textContent = "Shortcut: " + info.label;
+
+  let dismissed = false;
+  try { dismissed = !!localStorage.getItem("dispatch_shortcut_dismissed"); } catch (_) {}
+
+  if (!info.installed && !isOnboarding && !dismissed) {
+    document.getElementById("shortcutPromptTitle").textContent =
+      "Launch Dispatch from " + info.label + "?";
+    document.getElementById("shortcutPromptDesc").textContent =
+      "Create a shortcut to start Dispatch in one click (" + (info.path || "") + ").";
+    banner.style.display = "flex";
+  } else {
+    banner.style.display = "none";
+  }
+}
+
+async function loadConfigAndInterfaces(isInitial = false) {
+  try {
+    const res = await fetch("/api/config");
+    const cfg = await res.json();
+    currentCfg = cfg;
+    isOnboarding = !!cfg.needs_onboarding;
+
+    document.getElementById("cfgPathLabel").textContent = cfg.config_path || "";
+    document.getElementById("onboardingBanner").style.display = isOnboarding ? "block" : "none";
+    document.getElementById("saveCfgBtn").textContent = isOnboarding
+      ? "Save and start"
+      : "Save configuration";
+
+    document.getElementById("cfgStrategy").value = cfg.strategy || "smooth-wrr";
+    document.getElementById("cfgIp").value = cfg.ip || "127.0.0.1";
+    document.getElementById("cfgPort").value = cfg.port || 1080;
+    document.getElementById("cfgWebUiPort").value = cfg.web_ui_port || 9090;
+    document.getElementById("cfgConnectTimeout").value = cfg.connect_timeout || 10;
+    document.getElementById("cfgIdleTimeout").value = cfg.idle_timeout ?? 300;
+    document.getElementById("cfgMaxConns").value = cfg.max_connections ?? 1024;
+    document.getElementById("cfgRefreshInterval").value = cfg.refresh_interval ?? 15;
+    document.getElementById("cfgStatsInterval").value = cfg.stats_interval ?? 5;
+    document.getElementById("cfgHealthTarget").value = cfg.health_check_target || "";
+    document.getElementById("cfgSysProxy").checked = !!cfg.system_proxy;
+    document.getElementById("cfgTray").checked = !!cfg.tray;
+    document.getElementById("cfgIpv4Only").checked = !!cfg.ipv4_only;
+    document.getElementById("cfgNoLogFile").checked = !!cfg.no_log_file;
+    document.getElementById("cfgStickyHosts").checked = !!cfg.sticky_hosts;
+    document.getElementById("cfgWinHttp").checked = !!cfg.winhttp;
+    document.getElementById("cfgBypass").value = cfg.proxy_bypass || "localhost;127.0.0.1;192.168.*;10.*;<local>";
+    document.getElementById("cfgUser").value = cfg.username || "";
+    const passEl = document.getElementById("cfgPass");
+    passEl.value = "";
+    passEl.placeholder = cfg.has_password ? "Already set (leave empty to keep)" : "";
+    document.getElementById("cfgStickyDomains").value = (cfg.sticky_domains || []).join("\n");
+    document.getElementById("cfgStickyProcs").value = (cfg.sticky_processes || []).join("\n");
+    document.getElementById("cfgRoutes").value = (cfg.routes || []).join("\n");
+    document.getElementById("cfgProcRoutes").value = (cfg.process_routes || []).join("\n");
+    syncShortcutUi(cfg.shortcut);
+
+    await loadInterfaces();
+
+    if (isInitial && isOnboarding) {
+      switchTab("config");
+    }
+  } catch (e) {
+    showError("Failed to load configuration: " + e.message);
+  }
+}
+
+function splitLines(id) {
+  return document.getElementById(id).value
+    .split(/\r?\n/)
+    .map(s => s.trim())
+    .filter(Boolean);
+}
+
+async function saveConfig() {
+  showError("");
+  showOk("");
+
+  const addresses = collectSelectedAddresses();
+
+  const payload = {
+    ip: document.getElementById("cfgIp").value.trim(),
+    port: parseInt(document.getElementById("cfgPort").value, 10) || 1080,
+    strategy: document.getElementById("cfgStrategy").value,
+    web_ui_port: parseInt(document.getElementById("cfgWebUiPort").value, 10) || 9090,
+    connect_timeout: parseInt(document.getElementById("cfgConnectTimeout").value, 10) || 10,
+    idle_timeout: parseInt(document.getElementById("cfgIdleTimeout").value, 10) || 0,
+    max_connections: parseInt(document.getElementById("cfgMaxConns").value, 10) || 0,
+    refresh_interval: parseInt(document.getElementById("cfgRefreshInterval").value, 10) || 0,
+    stats_interval: parseInt(document.getElementById("cfgStatsInterval").value, 10) || 0,
+    health_check_target: document.getElementById("cfgHealthTarget").value.trim(),
+    system_proxy: document.getElementById("cfgSysProxy").checked,
+    tray: document.getElementById("cfgTray").checked,
+    ipv4_only: document.getElementById("cfgIpv4Only").checked,
+    no_log_file: document.getElementById("cfgNoLogFile").checked,
+    sticky_hosts: document.getElementById("cfgStickyHosts").checked,
+    winhttp: document.getElementById("cfgWinHttp").checked,
+    proxy_bypass: document.getElementById("cfgBypass").value.trim(),
+    username: document.getElementById("cfgUser").value.trim(),
+    password: document.getElementById("cfgPass").value,
+    sticky_domains: splitLines("cfgStickyDomains"),
+    sticky_processes: splitLines("cfgStickyProcs"),
+    routes: splitLines("cfgRoutes"),
+    process_routes: splitLines("cfgProcRoutes"),
+    addresses,
+  };
+
+  if (shortcutInfo && shortcutInfo.supported) {
+    payload.install_shortcut = document.getElementById("cfgShortcut").checked;
+  }
+
+  try {
+    const res = await postJson("/api/config", payload);
+    let msg = `Configuration saved to ${res.config_path}.`;
+    if (res.restart_required) {
+      msg += " Some settings (port, Web UI, tray, auth, limits, timeouts, intervals) require restarting Dispatch.";
+    }
+    if (res.warnings && res.warnings.length) {
+      msg += " Warnings: " + res.warnings.join(" | ");
+    }
+    showOk(msg);
+    const hasPw = !!(payload.username && (payload.password || (currentCfg && currentCfg.has_password)));
+    const passEl = document.getElementById("cfgPass");
+    passEl.value = "";
+    passEl.placeholder = hasPw ? "Already set (leave empty to keep)" : "";
+    isOnboarding = false;
+    document.getElementById("onboardingBanner").style.display = "none";
+    document.getElementById("saveCfgBtn").textContent = "Save configuration";
+    currentCfg = Object.assign({}, currentCfg, payload, { has_password: hasPw });
+    if (res.shortcut) syncShortcutUi(res.shortcut);
+    switchTab("dashboard");
+  } catch (e) {
+    showError(e.message);
+  }
+}
+
+function hideChartHover() {
+  const tip = document.getElementById("chartTooltip");
+  if (tip) tip.style.display = "none";
+  const line = document.getElementById("chartCrosshair");
+  if (line) line.setAttribute("visibility", "hidden");
+}
+
+function renderChart(history, interfaces) {
+  const svg = document.getElementById("chart");
+  const legend = document.getElementById("legend");
+  const statsEl = document.getElementById("chartStats");
+  const W = 800, H = 190;
+  const padLeft = 74, padRight = 14, padTop = 14, padBottom = 18;
+  const plotW = W - padLeft - padRight;
+  const plotH = H - padTop - padBottom;
+  const pts = history || [];
+  const isUl = chartMode === "ul";
+  const totalKey = isUl ? "total_ul" : "total_dl";
+  const ifKey = isUl ? "if_ul" : "if_dl";
+
+  if (pts.length < 2) {
+    lastChartState = null;
+    hideChartHover();
+    svg.innerHTML = "";
+    statsEl.textContent = "";
+    legend.innerHTML = '<span class="muted">Waiting for data...</span>';
+    return;
+  }
+
+  let peak = 0;
+  let sum = 0;
+  for (const p of pts) {
+    const v = Math.max(0, Number(p[totalKey] || 0));
+    if (v > peak) peak = v;
+    sum += v;
+  }
+  const avg = sum / pts.length;
+  const maxVal = Math.max(1024, peak);
+  statsEl.textContent = `Peak: ${fmtRate(peak)} · Avg: ${fmtRate(avg)}`;
+
+  const step = plotW / Math.max(1, pts.length - 1);
+  const mkPath = (getter) => pts.map((p, i) => {
+    const x = padLeft + i * step;
+    const y = padTop + plotH - (Math.max(0, getter(p)) / maxVal) * plotH;
+    return (i === 0 ? "M" : "L") + x.toFixed(1) + " " + y.toFixed(1);
+  }).join(" ");
+
+  let grid = "";
+  for (let i = 0; i <= 3; i++) {
+    const ratio = 1 - i / 3;
+    const y = padTop + plotH * (i / 3);
+    const val = maxVal * ratio;
+    grid += `<line x1="${padLeft}" y1="${y.toFixed(1)}" x2="${W - padRight}" y2="${y.toFixed(1)}" stroke="#334155" stroke-width="1" stroke-dasharray="3,4" />`;
+    grid += `<text x="${padLeft - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="#94a3b8" font-size="11" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">${esc(fmtRate(val))}</text>`;
+  }
+
+  const totalLine = mkPath(p => Number(p[totalKey] || 0));
+  const lastX = (padLeft + (pts.length - 1) * step).toFixed(1);
+  const baseY = (padTop + plotH).toFixed(1);
+  const totalArea = `${totalLine} L${lastX} ${baseY} L${padLeft} ${baseY} Z`;
+
+  let paths = `<path d="${totalArea}" fill="rgba(226,232,240,0.08)" stroke="none" />`;
+  paths += `<path d="${totalLine}" fill="none" stroke="#e2e8f0" stroke-width="2.2" />`;
+
+  let legendHtml = `<span><span class="dot" style="background:#e2e8f0"></span>TOTAL (${isUl ? "UL" : "DL"})</span>`;
+
+  interfaces.forEach((iface, idx) => {
+    const color = COLORS[idx % COLORS.length];
+    const d = mkPath(p => (p[ifKey] && Number(p[ifKey][iface.ip] || 0)) || 0);
+    paths += `<path d="${d}" fill="none" stroke="${color}" stroke-width="1.8" />`;
+    legendHtml += `<span><span class="dot" style="background:${color}"></span>${esc(iface.label)}</span>`;
+  });
+
+  const crosshair = `<line id="chartCrosshair" x1="0" y1="${padTop}" x2="0" y2="${padTop + plotH}" stroke="#94a3b8" stroke-width="1" stroke-dasharray="2,3" visibility="hidden" />`;
+  svg.innerHTML = grid + paths + crosshair;
+  legend.innerHTML = legendHtml;
+
+  lastChartState = { pts, interfaces, totalKey, ifKey, padLeft, padRight, plotW, W };
+}
+
+function isTrackableProcessName(name) {
+  if (!name) return false;
+  const lower = String(name).trim().toLowerCase();
+  if (!lower || lower === "unknown") return false;
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(lower)) return false;
+  if (lower.includes(":")) return false;
+  return true;
+}
+
+async function refresh() {
+  if (isStopping) return;
+  try {
+    const res = await fetch("/api/status");
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const data = await res.json();
+    lastStatusData = data;
+    if (hadCommError) {
+      hadCommError = false;
+      showError("");
+    }
+
+    document.getElementById("listenInfo").textContent =
+      `Proxy: ${data.listen_addr} • Uptime: ${fmtUptime(data.uptime_secs)}`;
+
+    const sel = document.getElementById("strategySelect");
+    if (document.activeElement !== sel) sel.value = data.strategy;
+
+    currentSysProxy = !!data.system_proxy_enabled;
+    const btn = document.getElementById("sysProxyBtn");
+    btn.textContent = "Windows Proxy: " + (currentSysProxy ? "ON" : "OFF");
+    btn.classList.toggle("active", currentSysProxy);
+
+    document.getElementById("kpiDl").textContent = fmtRate(data.total_dl_bps);
+    document.getElementById("kpiUl").textContent = fmtRate(data.total_ul_bps);
+    document.getElementById("kpiActive").textContent = data.total_active;
+    document.getElementById("kpiBytes").textContent =
+      fmtBytes(data.total_rx) + " / " + fmtBytes(data.total_tx);
+
+    const usableLabels = new Set(
+      (data.interfaces || [])
+        .filter(i => !i.paused && !i.quarantined)
+        .map(i => String(i.label || i.ip).toLowerCase())
+    );
+    const configuredCount = Number(data.configured_interfaces_count || 0);
+    const warnEl = document.getElementById("singleIfaceBanner");
+    if (data.needs_onboarding || configuredCount === 0) {
+      warnEl.style.display = "none";
+    } else if (usableLabels.size === 0) {
+      warnEl.textContent = "No active network interface right now (all interfaces are paused, quarantined, or offline).";
+      warnEl.style.display = "block";
+    } else if (usableLabels.size === 1) {
+      if (configuredCount > 1) {
+        warnEl.textContent = `Only one network interface is currently active (1/${configuredCount}): bandwidth aggregation is inactive and will resume automatically once a second connection comes online.`;
+      } else {
+        warnEl.textContent = "Only one network interface is configured: bandwidth aggregation is inactive. Add a second connection in the Configuration tab to combine speeds.";
+      }
+      warnEl.style.display = "block";
+    } else {
+      warnEl.style.display = "none";
+    }
+
+    renderChart(data.history, data.interfaces);
+
+    const liveRateTotal = Number(data.total_dl_bps || 0) + Number(data.total_ul_bps || 0);
+    const volTotal = Number(data.total_rx || 0) + Number(data.total_tx || 0);
+    const useLiveShare = liveRateTotal >= 1024;
+    const ifaceBody = document.getElementById("ifaceBody");
+    if (!data.interfaces.length) {
+      ifaceBody.innerHTML = '<tr><td colspan="10" class="muted">No interface configured — open the Configuration tab.</td></tr>';
+    } else {
+      ifaceBody.innerHTML = data.interfaces.map((i, idx) => {
+        const color = COLORS[idx % COLORS.length];
+        const badge = i.paused
+          ? '<span class="badge badge-warn">Paused</span>'
+          : i.quarantined
+            ? '<span class="badge badge-err">Quarantined</span>'
+            : '<span class="badge badge-ok">Active</span>';
+        const errBadge = i.failed > 0
+          ? ` <span class="badge badge-err" title="${i.failed} failed connection attempt(s)">${i.failed} err</span>`
+          : "";
+        let sharePct = 0;
+        let shareTitle = "No traffic yet";
+        if (useLiveShare) {
+          sharePct = ((Number(i.dl_bps || 0) + Number(i.ul_bps || 0)) / liveRateTotal) * 100;
+          shareTitle = "Share of current live throughput";
+        } else if (volTotal > 0) {
+          sharePct = ((Number(i.bytes_rx || 0) + Number(i.bytes_tx || 0)) / volTotal) * 100;
+          shareTitle = "Share of cumulative session volume";
+        }
+        const shareClamped = Math.max(0, Math.min(100, sharePct));
+        const lat = i.ewma_connect_ms !== null && i.ewma_connect_ms !== undefined
+          ? i.ewma_connect_ms.toFixed(0) + " ms"
+          : "-";
+        const eff = data.strategy === "adaptive" ? ` <span class="muted">(eff: ${i.effective_weight})</span>` : "";
+        const ipEsc = esc(i.ip);
+        return `<tr>
+          <td class="cell-ellipsis" title="${esc(i.label)}"><span class="dot" style="background:${color}"></span><strong>${esc(i.label)}</strong></td>
+          <td class="mono muted cell-ellipsis" title="${ipEsc}">${ipEsc}</td>
+          <td>${badge}${errBadge}</td>
+          <td class="share-cell" title="${shareTitle}">
+            <div class="share-bar"><div class="share-bar-fill" style="width:${shareClamped.toFixed(1)}%;background:${color}"></div></div>
+            <span class="share-pct">${shareClamped.toFixed(0)}%</span>
+          </td>
+          <td class="cell-nowrap" title="Total: ${i.total} · Failed: ${i.failed}">${i.active}</td>
+          <td class="cell-nowrap"><div>${fmtRate(i.dl_bps)}</div><div class="rate-sub">${fmtBytes(i.bytes_rx)}</div></td>
+          <td class="cell-nowrap"><div>${fmtRate(i.ul_bps)}</div><div class="rate-sub">${fmtBytes(i.bytes_tx)}</div></td>
+          <td class="cell-nowrap">${lat}</td>
+          <td class="cell-nowrap">
+            <span class="weight-ctrl">
+              <button class="small" onclick="chgWeight('${ipEsc}', ${Math.max(1, i.weight - 1)})">-</button>
+              <span>${i.weight}</span>${eff}
+              <button class="small" onclick="chgWeight('${ipEsc}', ${Math.min(100, i.weight + 1)})">+</button>
+            </span>
+          </td>
+          <td class="cell-nowrap">
+            <button class="small" onclick="togglePause('${ipEsc}', ${!i.paused})">${i.paused ? "Resume" : "Pause"}</button>
+          </td>
+        </tr>`;
+      }).join("");
+    }
+
+    const sourceBody = document.getElementById("sourceBody");
+    if (sourceBody.contains(document.activeElement)) {
+      return;
+    }
+    const ifaceLabels = [];
+    const seenLabels = new Set();
+    for (const iface of (data.interfaces || [])) {
+      const key = String(iface.label || "").toLowerCase();
+      if (iface.label && !seenLabels.has(key)) {
+        seenLabels.add(key);
+        ifaceLabels.push(iface.label);
+      }
+    }
+
+    if (!data.sources.length) {
+      sourceBody.innerHTML = '<tr><td colspan="8" class="muted">No active application yet.</td></tr>';
+    } else {
+      sourceBody.innerHTML = data.sources.map(s => {
+        let routingCell = '<span class="muted" title="Process name unavailable (system/elevated process or IP); routing by PID is disabled because PIDs change on restart">-</span>';
+        if (isTrackableProcessName(s.name)) {
+          const curVal = s.route_mode === "pin" && s.route_target
+            ? `pin:${s.route_target}`
+            : (s.route_mode === "sticky" ? "sticky" : "balanced");
+          const opts = [
+            `<option value="balanced"${curVal === "balanced" ? " selected" : ""}>Balanced</option>`,
+            `<option value="sticky"${curVal === "sticky" ? " selected" : ""}>Sticky</option>`,
+          ];
+          const labelSet = new Set(ifaceLabels.map(l => l.toLowerCase()));
+          for (const lbl of ifaceLabels) {
+            const val = `pin:${lbl}`;
+            opts.push(`<option value="${esc(val)}"${curVal.toLowerCase() === val.toLowerCase() ? " selected" : ""}>Pin: ${esc(lbl)}</option>`);
+          }
+          if (s.route_mode === "pin" && s.route_target && !labelSet.has(s.route_target.toLowerCase())) {
+            const val = `pin:${s.route_target}`;
+            opts.push(`<option value="${esc(val)}" selected>Pin: ${esc(s.route_target)}</option>`);
+          }
+          routingCell = `<select class="proc-route-sel" data-proc="${esc(s.name)}" aria-label="Routing for ${esc(s.name)}">${opts.join("")}</select>`;
+        }
+        return `<tr>
+          <td class="cell-ellipsis" title="${esc(s.name)}"><strong>${esc(s.name)}</strong></td>
+          <td class="cell-nowrap">${s.active}</td>
+          <td class="cell-nowrap">${fmtRate(s.dl_bps)}</td>
+          <td class="cell-nowrap">${fmtBytes(s.bytes_rx)}</td>
+          <td class="cell-nowrap">${fmtRate(s.ul_bps)}</td>
+          <td class="cell-nowrap">${fmtBytes(s.bytes_tx)}</td>
+          <td>${routingCell}</td>
+          <td class="mono muted cell-ellipsis" title="${esc(s.last_host || "-")}">${esc(s.last_host || "-")}</td>
+        </tr>`;
+      }).join("");
+    }
+  } catch (err) {
+    if (isStopping) return;
+    hadCommError = true;
+    showError("Communication error with Dispatch: " + err.message);
+  }
+}
+
+async function togglePause(ip, paused) {
+  try { await postJson("/api/interface/pause", { ip, paused }); refresh(); }
+  catch (e) { showError(e.message); }
+}
+
+async function chgWeight(ip, weight) {
+  try { await postJson("/api/interface/weight", { ip, weight }); refresh(); }
+  catch (e) { showError(e.message); }
+}
+
+document.getElementById("strategySelect").addEventListener("change", async (e) => {
+  try { await postJson("/api/strategy", { strategy: e.target.value }); refresh(); }
+  catch (err) { showError(err.message); }
+});
+
+document.getElementById("sysProxyBtn").addEventListener("click", async () => {
+  try { await postJson("/api/system-proxy", { enabled: !currentSysProxy }); refresh(); }
+  catch (err) { showError(err.message); }
+});
+
+document.getElementById("stopAppBtn").addEventListener("click", async () => {
+  const confirmed = window.confirm("Stop Dispatch?\nThe Windows system proxy will be restored automatically.");
+  if (!confirmed) return;
+
+  const stopBtn = document.getElementById("stopAppBtn");
+  const sysProxyBtn = document.getElementById("sysProxyBtn");
+  const strategySel = document.getElementById("strategySelect");
+
+  isStopping = true;
+  syncRefreshTimer(false);
+  stopBtn.disabled = true;
+  sysProxyBtn.disabled = true;
+  strategySel.disabled = true;
+  stopBtn.textContent = "Stopping...";
+
+  const markStopped = () => {
+    document.querySelector("header").style.display = "none";
+    document.querySelector("main").style.display = "none";
+    document.getElementById("viewStopped").style.display = "flex";
+    document.title = "Dispatch — Stopped";
+  };
+
+  try {
+    await postJson("/api/shutdown", {});
+    markStopped();
+  } catch (err) {
+    if (err && typeof err.status === "number") {
+      isStopping = false;
+      stopBtn.disabled = false;
+      sysProxyBtn.disabled = false;
+      strategySel.disabled = false;
+      stopBtn.textContent = "Stop";
+      syncRefreshTimer(true);
+      showError("Failed to stop Dispatch: " + err.message);
+    } else {
+      markStopped();
+    }
+  }
+});
+
+document.getElementById("cfgIfacesBody").addEventListener("change", (e) => {
+  if (e.target && e.target.classList.contains("iface-chk")) {
+    ipv6ProbeResult = null;
+    updateConfigSingleIfaceWarning();
+    updateIpv6Advisor();
+  }
+});
+
+document.getElementById("cfgExtraAddrs").addEventListener("input", () => {
+  ipv6ProbeResult = null;
+  updateConfigSingleIfaceWarning();
+  updateIpv6Advisor();
+});
+
+document.getElementById("cfgIpv4Only").addEventListener("change", () => {
+  updateIpv6Advisor();
+});
+
+document.getElementById("testIpv6Btn").addEventListener("click", () => {
+  testIpv6();
+});
+
+document.getElementById("applyIpv4RecBtn").addEventListener("click", (e) => {
+  const target = e.currentTarget.dataset.target === "1";
+  document.getElementById("cfgIpv4Only").checked = target;
+  updateIpv6Advisor();
+});
+
+document.getElementById("resetStatsBtn").addEventListener("click", async () => {
+  showError("");
+  try {
+    await postJson("/api/stats/reset", {});
+    hideChartHover();
+    showOk("Session statistics reset.");
+    refresh();
+  } catch (err) {
+    showError("Failed to reset stats: " + err.message);
+  }
+});
+
+function setChartMode(mode) {
+  chartMode = mode;
+  document.getElementById("chartModeDl").classList.toggle("active", mode === "dl");
+  document.getElementById("chartModeUl").classList.toggle("active", mode === "ul");
+  hideChartHover();
+  if (lastStatusData) {
+    renderChart(lastStatusData.history, lastStatusData.interfaces);
+  }
+}
+
+document.getElementById("chartModeDl").addEventListener("click", () => setChartMode("dl"));
+document.getElementById("chartModeUl").addEventListener("click", () => setChartMode("ul"));
+
+document.getElementById("chart").addEventListener("mousemove", (e) => {
+  if (!lastChartState) return;
+  const svg = e.currentTarget;
+  const wrap = svg.parentElement;
+  const tip = document.getElementById("chartTooltip");
+  const rect = svg.getBoundingClientRect();
+  if (rect.width <= 0) return;
+  const { pts, interfaces, totalKey, ifKey, padLeft, plotW, W } = lastChartState;
+  const svgX = ((e.clientX - rect.left) / rect.width) * W;
+  const frac = Math.max(0, Math.min(1, (svgX - padLeft) / plotW));
+  const idx = Math.round(frac * (pts.length - 1));
+  const p = pts[idx];
+  if (!p) return;
+
+  const snapX = padLeft + (idx / Math.max(1, pts.length - 1)) * plotW;
+  const line = document.getElementById("chartCrosshair");
+  if (line) {
+    line.setAttribute("x1", snapX.toFixed(1));
+    line.setAttribute("x2", snapX.toFixed(1));
+    line.setAttribute("visibility", "visible");
+  }
+
+  const secsAgo = pts.length - 1 - idx;
+  const rows = [
+    `<div class="muted" style="margin-bottom:3px;">${secsAgo === 0 ? "Now" : `-${secsAgo}s ago`}</div>`,
+    `<div><span class="dot" style="background:#e2e8f0"></span><strong>TOTAL:</strong> ${esc(fmtRate(Number(p[totalKey] || 0)))}</div>`,
+  ];
+  interfaces.forEach((iface, i) => {
+    const color = COLORS[i % COLORS.length];
+    const v = (p[ifKey] && Number(p[ifKey][iface.ip] || 0)) || 0;
+    rows.push(`<div><span class="dot" style="background:${color}"></span>${esc(iface.label)}: ${esc(fmtRate(v))}</div>`);
+  });
+
+  tip.innerHTML = rows.join("");
+  tip.style.display = "block";
+  const tipW = tip.offsetWidth || 160;
+  const relX = (snapX / W) * rect.width;
+  const left = relX + 14 + tipW > wrap.clientWidth
+    ? Math.max(6, relX - tipW - 14)
+    : Math.max(6, relX + 14);
+  tip.style.left = left + "px";
+});
+
+document.getElementById("chart").addEventListener("mouseleave", hideChartHover);
+
+document.getElementById("sourceBody").addEventListener("change", async (e) => {
+  const sel = e.target;
+  if (!sel || !sel.classList.contains("proc-route-sel")) return;
+  const proc = sel.dataset.proc;
+  const rawVal = sel.value;
+  const body = rawVal.startsWith("pin:")
+    ? { process: proc, mode: "pin", target: rawVal.slice(4) }
+    : { process: proc, mode: rawVal };
+  sel.disabled = true;
+  try {
+    await postJson("/api/process-routing", body);
+    const desc = body.mode === "pin"
+      ? `pinned to ${body.target}`
+      : body.mode === "sticky"
+        ? "set to sticky"
+        : "reset to balanced";
+    showOk(`Routing updated: ${proc} ${desc}.`);
+    sel.blur();
+    refresh();
+  } catch (err) {
+    showError("Failed to update process routing: " + err.message);
+  } finally {
+    sel.disabled = false;
+  }
+});
+
+document.getElementById("installShortcutBtn").addEventListener("click", async () => {
+  const btn = document.getElementById("installShortcutBtn");
+  btn.disabled = true;
+  btn.textContent = "Adding...";
+  showError("");
+  try {
+    const res = await postJson("/api/shortcut", { installed: true });
+    if (res.shortcut) syncShortcutUi(res.shortcut);
+    showOk("Shortcut added: " + (res.shortcut && res.shortcut.path ? res.shortcut.path : ""));
+  } catch (err) {
+    showError("Failed to add shortcut: " + err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Add shortcut";
+  }
+});
+
+document.getElementById("dismissShortcutBtn").addEventListener("click", () => {
+  try { localStorage.setItem("dispatch_shortcut_dismissed", "1"); } catch (_) {}
+  document.getElementById("shortcutPromptBanner").style.display = "none";
+});
+
+document.getElementById("closeTabBtn").addEventListener("click", () => {
+  window.close();
+  setTimeout(() => {
+    document.getElementById("closeTabHint").textContent =
+      "Your browser blocked automatic tab closing: you can close it manually (Ctrl+W).";
+  }, 150);
+});
+
+document.addEventListener("visibilitychange", () => {
+  syncRefreshTimer(true);
+});
+
+let refreshTimer = null;
+loadConfigAndInterfaces(true);
+syncRefreshTimer(true);
+</script>
+</body>
+</html>
