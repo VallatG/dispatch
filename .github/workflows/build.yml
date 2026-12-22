@@ -34,7 +34,7 @@ jobs:
             target: x86_64-apple-darwin
     steps:
       - name: Checkout sources
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Install stable toolchain
         uses: dtolnay/rust-toolchain@stable
