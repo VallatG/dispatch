@@ -15,7 +15,8 @@ path = "src/main.rs"
 name = "dispatch"
 
 [profile.release]
-debug = true
+strip = "symbols"
+lto = "thin"
 
 [dependencies]
 tracing = "0.1"
