@@ -12,6 +12,8 @@ jobs:
   build:
     name: Package (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
+    env:
+      DISPATCH_REQUIRE_ICON: "1"
     strategy:
       fail-fast: false
       matrix:

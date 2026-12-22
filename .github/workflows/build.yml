@@ -11,6 +11,7 @@ concurrency:
 
 env:
   RUST_BACKTRACE: 1
+  DISPATCH_REQUIRE_ICON: "1"
 
 jobs:
   build:
