@@ -25,7 +25,7 @@ Pre-built archives for Windows, Linux, and macOS (with `SHA256SUMS.txt`) are pub
 
 ### Building from source
 
-You'll need Rust 1.88+ (or latest stable via [rustup](https://rustup.rs/)).
+You'll need Rust 1.91+ (or latest stable via [rustup](https://rustup.rs/)).
 
 ```
 cargo build --release
@@ -71,6 +71,7 @@ Commands:
   config-path  Prints the default persistent configuration file path (AppData)
   shortcut     Installs, removes, or checks the Start Menu / Applications launcher shortcut
   proxy-reset  Resets the Windows user system proxy (useful after a forced shutdown)
+  tun-setup    Verifies and extracts wintun.dll from an official user-downloaded wintun-0.14.1.zip archive
   start        Starts the hybrid SOCKS4/5 (TCP+UDP) & HTTP/HTTPS proxy server
   help         Print this message or the help of the given subcommand(s)
 
@@ -112,6 +113,10 @@ Options:
       --system-proxy                        Automatically enable the Windows user system proxy on start and restore it on exit
       --winhttp                            Also import/reset the Windows WinHTTP proxy when using --system-proxy (requires Administrator)
       --proxy-bypass <PROXY_BYPASS>        Semicolon-separated bypass list used with --system-proxy [default: localhost;127.0.0.1;192.168.*;10.*;<local>]
+      --tun                                Enable optional Windows TUN mode (Wintun) to capture all apps (requires Administrator)
+      --tun-address <CIDR>                 Virtual IPv4 CIDR assigned to the Dispatch Wintun adapter [default: 198.18.0.1/24]
+      --tun-mtu <MTU>                      MTU for the Dispatch Wintun adapter [default: 1500]
+      --wintun-dll <PATH>                  Custom path to wintun.dll (defaults to next to dispatch.exe or %LOCALAPPDATA%\Dispatch\wintun.dll)
       --username <USERNAME>                Require proxy authentication (username; requires --password)
       --password <PASSWORD>                Require proxy authentication (password; requires --username)
   -h, --help                               Print help
@@ -130,13 +135,25 @@ Launching `dispatch` (`dispatch.exe` on Windows) directly with no subcommand sta
 
 ### Configuration tab
 
-- Select active network interfaces and weights live, choose the load-balancing strategy, toggle the Windows system proxy, system tray (Windows), **`IPv4 only`**, and launcher shortcut, with secondary options tucked inside collapsible **`Advanced tuning & limits`** and **`3. Advanced routing, bypass & proxy authentication`** sections.
+- Select active network interfaces and weights live, choose the load-balancing strategy (with one-click use-case presets and live explanations), toggle the Windows system proxy, system tray (Windows), **`IPv4 only`**, and launcher shortcut, with secondary options tucked inside collapsible **`Advanced tuning & limits`** and **`3. Advanced routing, bypass & proxy authentication`** sections.
 - **IPv4 only advisor & `Test IPv6`**: live passive recommendation based on your selected interfaces (zero network traffic), plus an on-demand **`Test IPv6`** active TCP probe (`1.1.1.1:443` vs `[2606:4700:4700::1111]:443`, 2 s timeout) that checks real reachability and latency and offers a one-click apply button.
+
+### Choosing a strategy & weights
+
+| Use case | Strategy | How weights are used |
+| --- | --- | --- |
+| **Max download speed** (Steam, Epic, torrents, download managers) | `smooth-wrr` *(recommended)* | Splits connections evenly according to your ratio (e.g. `5/5` = 50/50, `7/3` = 70/30) with no bursts. |
+| **Auto / Variable 5G** (fluctuating mobile speed) | `adaptive` | Starts from your weights, then automatically shifts traffic toward the faster, lower-latency link (15% probe floor). |
+| **Everyday browsing** (web, chat, long-lived sessions) | `least-conn` | Picks whichever link has the fewest active connections relative to its weight. |
+| **Legacy burst distribution** | `wrr` | Sends bursts of `N` consecutive connections per link before switching (usually less smooth than `smooth-wrr`). |
+
+Weights are **relative ratios** (not Mbps limits): with **2 interfaces**, clicking `+` / `-` on one interface automatically counter-balances the other (e.g. `5/5` → `6/4`). With **3+ interfaces**, the Web UI enforces a minimum of `1` per interface and a maximum total weight of `100` per IP family.
 
 ### Security & efficiency
 
 - The Web UI strictly binds to loopback addresses (`127.0.0.1` or `::1`) — non-loopback addresses are rejected both on startup and in `/api/config` / `dispatch.toml`.
 - Includes DNS-rebinding (`Host` header) and CSRF (`Origin` header) checks on API endpoints; saved proxy passwords are never returned to the browser (`has_password` only).
+- Because the Web UI has no separate login token, it is intended for trusted single-user machines where local session processes may access `127.0.0.1:9090`.
 - Browser polling pauses automatically when the tab is hidden or on the *Configuration* tab, and server-side history sampling pauses when no viewer has polled recently.
 - Alerts are dismissible (`×`), and communication-error banners clear automatically once polling recovers.
 
@@ -162,6 +179,7 @@ On **macOS and Linux**, `--tray` is not supported yet — use the Web UI (`http:
 | Launcher shortcut (`dispatch shortcut`) | Start Menu `.lnk` | `~/Applications/Dispatch.app` | `~/.local/share/applications/dispatch.desktop` |
 | Interface hot-refresh | Event-driven (`NotifyIpInterfaceChange`) + polling | Polling (`--refresh-interval`) + error refresh | Polling (`--refresh-interval`) + error refresh |
 | Auto system proxy (`--system-proxy` / `proxy-reset`) | Yes (WinINet + optional WinHTTP) | Manual (System Settings / `networksetup` / env) | Manual (Desktop Settings / env) |
+| TUN mode (`--tun` / Wintun, all apps incl. Steam) | Yes (Admin + user-supplied `wintun.dll`) | Not supported | Not supported |
 | System tray icon (`--tray`) | Yes | Not supported (use Web UI / CLI) | Not supported (use Web UI / CLI) |
 | Per-process tracking & routing | Yes (`GetExtendedTcpTable`) | Yes (`lsof`) | Yes (`/proc/net/tcp*` + `/proc/<pid>/fd`) |
 
@@ -219,6 +237,10 @@ port = 1080
 strategy = "smooth-wrr"
 system_proxy = true
 winhttp = false
+# tun = false
+# tun_address = "198.18.0.1/24"
+# tun_mtu = 1500
+# wintun_dll = "C:\\path\\to\\wintun.dll"
 # connect_timeout = 10
 # ipv4_only = false
 stats_interval = 2
@@ -244,6 +266,31 @@ addresses = [
   "Ethernet/3",
 ]
 ```
+
+### TUN mode (Windows — all applications including Steam)
+
+Some applications (such as **Steam**, **Epic Games Launcher**, **Battle.net**, **EA App**, **Ubisoft Connect**, and many CLI tools/games) ignore the Windows system proxy settings. Optional **TUN mode** creates a temporary L3 virtual adapter (**Wintun**, named `Dispatch`) and captures TCP and UDP traffic automatically across all applications without configuring proxies inside each app.
+
+**Setup (one time):**
+
+1. Download the official **`wintun-0.14.1.zip`** archive yourself from [https://www.wintun.net/](https://www.wintun.net/) (Dispatch never downloads it automatically).
+   - Expected SHA-256: `07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51`
+2. Import it using either:
+   - The **Web UI** (*Configuration* tab → **TUN Mode (All Apps — Windows)** → **Import `wintun-0.14.1.zip`**), or
+   - The CLI: `dispatch tun-setup path\to\wintun-0.14.1.zip`
+   Dispatch verifies the archive's SHA-256 **before** extracting the matching architecture's `wintun.dll` into `%LOCALAPPDATA%\Dispatch\wintun.dll`. (You may also place `wintun.dll` next to `dispatch.exe` or pass `--wintun-dll <PATH>`.)
+3. Run Dispatch **as Administrator** (or click **Restart as Administrator** in the Web UI), then toggle **TUN Mode** on in the Dashboard header, system tray, or start with `dispatch start --tun`.
+
+> **Tip:** Applications that keep persistent HTTP keep-alive connection pools (such as game launchers like Steam, download managers, and browsers) may reuse already-open TCP sockets even across pause/resume. If an ongoing transfer does not pick up a change immediately (toggling TUN mode, pausing an interface, or updating strategy/routing), restart the application so it opens fresh connections.
+
+**Safety notes:**
+
+- Physical network adapters, Windows Firewall rules, Winsock settings, and your existing `0.0.0.0/0` / `::/0` default routes are **never modified or deleted**.
+- TUN mode adds only ephemeral split-default routes (`0.0.0.0/1` + `128.0.0.0/1`, plus `::/1` + `8000::/1` when IPv6 is active) attached to the `Dispatch` Wintun adapter (`198.18.0.1/24` by default). On normal exit **or** forced kill/crash, Windows destroys the virtual adapter and removes its routes automatically.
+- Enabling TUN mode automatically disables the **Windows System Proxy** (the local SOCKS/HTTP proxy on `127.0.0.1:1080` remains active for manually configured apps such as qBittorrent).
+- Loop prevention excludes the `Dispatch` adapter and its subnet from interface listings, binds all outbound sockets strictly to physical interfaces via `IP_UNICAST_IF` / `IPV6_UNICAST_IF`, and ignores packets owned by Dispatch's own PID.
+- If **IPv4 only** is enabled, TUN only captures IPv4 (`0.0.0.0/1` + `128.0.0.0/1`). On dual-stack networks where a physical adapter has working native IPv6, some apps may prefer IPv6 and bypass TUN unless you disable **IPv4 only** (or disable IPv6 on that adapter).
+- **Note on Wintun license:** `wintun.dll` is published and signed by WireGuard LLC under its own license and is **not** bundled with Dispatch or committed to this repository.
 
 ### System proxy setup (Windows, macOS, Linux)
 

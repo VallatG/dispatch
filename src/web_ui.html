@@ -178,6 +178,44 @@
   }
   button.small { padding: 3px 8px; font-size: 12px; }
   .weight-ctrl { display: inline-flex; align-items: center; gap: 6px; }
+  .preset-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .preset-btn {
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 5px 11px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .preset-btn.active {
+    background: rgba(56,189,248,0.18);
+    border-color: var(--accent);
+    color: #e0f2fe;
+  }
+  .strategy-hint {
+    margin-top: 8px;
+    padding: 8px 12px;
+    border-radius: 7px;
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--muted);
+    line-height: 1.45;
+  }
+  .weight-summary-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 8px;
+    padding: 8px 10px;
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    font-size: 12px;
+  }
   .legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; margin-top: 8px; color: var(--muted); }
   .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; vertical-align: middle; }
   .tabs-spacer { flex: 1; }
@@ -405,12 +443,13 @@
   <div class="header-controls">
     <label class="sub" for="strategySelect">Strategy</label>
     <select id="strategySelect">
-      <option value="adaptive">adaptive (auto by throughput &amp; latency)</option>
-      <option value="smooth-wrr">smooth-wrr (interleaved by weight)</option>
-      <option value="least-conn">least-conn (fewest active connections)</option>
-      <option value="wrr">wrr (classic bursts)</option>
+      <option value="smooth-wrr">Balanced downloads &mdash; Recommended (smooth-wrr)</option>
+      <option value="adaptive">Auto-adjust &mdash; Fluctuating 4G/5G (adaptive)</option>
+      <option value="least-conn">Least busy &mdash; Browsing &amp; long sessions (least-conn)</option>
+      <option value="wrr">Classic bursts &mdash; Legacy (wrr)</option>
     </select>
     <button id="sysProxyBtn" type="button">Windows Proxy: ...</button>
+    <button id="tunModeBtn" type="button" style="display:none;">TUN Mode: OFF</button>
     <button id="stopAppBtn" type="button" class="danger-btn" title="Shut down Dispatch cleanly">Stop</button>
   </div>
 </header>
@@ -563,8 +602,11 @@
         <h2>1. Network interfaces to combine</h2>
         <button type="button" class="small" onclick="loadInterfaces()">Refresh interfaces</button>
       </div>
-      <div class="sub" style="margin-bottom:10px;">
+      <div class="sub" style="margin-bottom:8px;">
         Config file: <span class="mono" id="cfgPathLabel">...</span>
+      </div>
+      <div class="strategy-hint" style="margin-top:0; margin-bottom:10px;">
+        <strong>How weights work:</strong> weights are relative ratios, not speeds (e.g. <code>5 / 5</code> = 50% / 50%, <code>7 / 3</code> = 70% / 30%). With <strong>2 interfaces</strong>, changing one by <code>&plusmn;1</code> automatically counter-balances the other. With <strong>3+ interfaces</strong>, total weight stays between <code>N</code> (min 1 each) and <code>100</code>. In <code>adaptive</code> mode, weights act as starting targets and auto-adjust to real speed &amp; latency.
       </div>
       <div style="overflow-x:auto;">
         <table>
@@ -574,10 +616,15 @@
               <th>Interface name</th>
               <th>IP addresses</th>
               <th style="width:110px;">Weight</th>
+              <th style="width:96px;">Target share</th>
             </tr>
           </thead>
           <tbody id="cfgIfacesBody"></tbody>
         </table>
+      </div>
+      <div class="weight-summary-bar">
+        <span id="cfgWeightSummary" class="muted">Total weight: 0 / 100</span>
+        <button id="equalizeWeightsBtn" type="button" class="small">Equalize weights</button>
       </div>
       <div class="field" style="margin-top:12px;">
         <label for="cfgExtraAddrs">Additional entries (IPs or offline interfaces, format <code>address/weight</code>, 1 per line)</label>
@@ -586,16 +633,52 @@
       <div id="cfgSingleIfaceWarn" class="banner warn-banner" style="margin-top:12px; margin-bottom:0;"></div>
     </div>
 
+    <div class="card section" id="tunConfigCard" style="display:none;">
+      <div class="section-head">
+        <h2>TUN Mode (All Apps &mdash; Windows)</h2>
+        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+          <span id="tunAdminBadge" class="badge badge-info">Admin: ...</span>
+          <span id="tunDllBadge" class="badge badge-info">Wintun DLL: ...</span>
+          <span id="tunStateBadge" class="badge badge-info">OFF</span>
+        </div>
+      </div>
+      <div class="sub" style="margin-bottom:10px;">
+        Captures TCP &amp; UDP traffic from apps that ignore the Windows proxy (Steam, Epic Games, Battle.net, EA App, CLI tools, etc.) using a temporary Wintun virtual adapter. Your physical network adapters are never modified and all routes are cleaned up automatically on exit or crash. Enabling TUN automatically disables the Windows system proxy (the local SOCKS/HTTP proxy stays available).
+      </div>
+      <div id="tunDllSetupBox" style="display:none; background:var(--panel-alt); border:1px solid var(--border); border-radius:8px; padding:12px; margin-bottom:10px;">
+        <div style="font-size:13px; margin-bottom:6px;">
+          <strong>1.</strong> Download <code id="tunZipName">wintun-0.14.1.zip</code> from
+          <a id="tunDownloadLink" href="https://www.wintun.net/" target="_blank" rel="noopener noreferrer" style="color:var(--accent);">https://www.wintun.net/</a>
+          <span class="muted">(WireGuard LLC, separate license)</span>.
+        </div>
+        <div class="sub" style="margin-bottom:8px;">
+          Expected SHA-256: <span id="tunExpectedSha" class="mono" style="word-break:break-all;">07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51</span>
+        </div>
+        <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+          <label for="tunZipInput" class="primary small" style="display:inline-block; padding:6px 12px; border-radius:6px; cursor:pointer; font-size:12px; font-weight:600; background:var(--accent); color:#0b1220;">
+            2. Import wintun-0.14.1.zip
+          </label>
+          <input id="tunZipInput" type="file" accept=".zip" style="display:none;" />
+          <span id="tunImportHint" class="sub">Dispatch verifies the ZIP SHA-256 before extracting wintun.dll.</span>
+        </div>
+      </div>
+      <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:8px;">
+        <label class="check-item" style="margin:0;"><input id="cfgTun" type="checkbox" /> Enable TUN mode on start</label>
+        <button id="relaunchAdminBtn" type="button" class="small" style="display:none;">Restart as Administrator</button>
+      </div>
+      <div id="tunLastError" class="sub" style="color:#fca5a5; display:none;"></div>
+    </div>
+
     <div class="card section">
       <h2>2. General settings</h2>
       <div class="form-grid">
         <div class="field">
           <label for="cfgStrategy">Load-balancing strategy</label>
           <select id="cfgStrategy">
-            <option value="adaptive">adaptive (auto by throughput &amp; latency)</option>
-            <option value="smooth-wrr">smooth-wrr (interleaved by weight)</option>
-            <option value="least-conn">least-conn (fewest active connections)</option>
-            <option value="wrr">wrr (classic bursts)</option>
+            <option value="smooth-wrr">Balanced downloads &mdash; Recommended (smooth-wrr)</option>
+            <option value="adaptive">Auto-adjust &mdash; Fluctuating 4G/5G (adaptive)</option>
+            <option value="least-conn">Least busy &mdash; Browsing &amp; long sessions (least-conn)</option>
+            <option value="wrr">Classic bursts &mdash; Legacy (wrr)</option>
           </select>
         </div>
         <div class="field">
@@ -607,6 +690,14 @@
           <input id="cfgPort" type="number" min="1" max="65535" value="1080" />
         </div>
       </div>
+
+      <div id="strategyPresets" class="preset-row" aria-label="Quick strategy presets by use case">
+        <span class="sub">Quick pick:</span>
+        <button type="button" class="preset-btn" data-strategy="smooth-wrr" title="Steam, Epic, Torrents, download managers (smooth-wrr)">Max download speed</button>
+        <button type="button" class="preset-btn" data-strategy="adaptive" title="Fluctuating 4G/5G mobile connection (adaptive)">Auto / Variable 5G</button>
+        <button type="button" class="preset-btn" data-strategy="least-conn" title="Web browsing, chat, long-lived connections (least-conn)">Everyday browsing</button>
+      </div>
+      <div id="strategyHint" class="strategy-hint"></div>
 
       <div class="checks">
         <label class="check-item"><input id="cfgSysProxy" type="checkbox" /> Enable Windows system proxy</label>
@@ -659,6 +750,14 @@
           <div class="field">
             <label for="cfgHealthTarget">TCP health-check target</label>
             <input id="cfgHealthTarget" type="text" value="1.1.1.1:443" />
+          </div>
+          <div class="field">
+            <label for="cfgTunAddress">TUN virtual subnet (CIDR)</label>
+            <input id="cfgTunAddress" type="text" value="198.18.0.1/24" />
+          </div>
+          <div class="field">
+            <label for="cfgTunMtu">TUN MTU (576&ndash;9000)</label>
+            <input id="cfgTunMtu" type="number" min="576" max="9000" value="1500" />
           </div>
         </div>
         <div class="checks">
@@ -722,7 +821,7 @@
       </svg>
     </div>
     <h1>Dispatch is stopped</h1>
-    <p>The application exited cleanly and the Windows system proxy has been restored.</p>
+    <p id="stoppedMsg">The application exited cleanly.</p>
     <p class="muted">You can now close this page (<kbd>Ctrl+W</kbd> or the tab close button).</p>
     <button id="closeTabBtn" type="button" class="primary" style="margin-top: 12px;">Close tab</button>
     <div id="closeTabHint" class="stopped-hint"></div>
@@ -733,6 +832,7 @@
 const COLORS = ["#38bdf8", "#22c55e", "#f59e0b", "#a78bfa", "#fb7185", "#2dd4bf"];
 
 let currentSysProxy = false;
+let currentTunStatus = null;
 let currentCfg = null;
 let detectedInterfaces = [];
 let isOnboarding = false;
@@ -845,25 +945,136 @@ function parseAddrSpec(spec) {
   return { name: spec.trim(), weight: 1 };
 }
 
+const MAX_TOTAL_WEIGHT = 100;
+const STRATEGY_HINTS = {
+  "smooth-wrr": "Best for Steam, Epic, torrents, and download managers. Spreads new connections evenly according to your weights (e.g. 5/5 = 50/50, 7/3 = 70/30) without sending bursts to one link.",
+  "adaptive": "Best when one link is a fluctuating 4G/5G phone connection. Automatically shifts more connections toward the faster, lower-latency link while keeping a 15% probe floor.",
+  "least-conn": "Best for everyday browsing, chat, and long-lived sessions. Sends each new connection to whichever link has the fewest active connections relative to its weight.",
+  "wrr": "Legacy mode. Sends bursts of N consecutive connections to one link before switching to the next. Usually less smooth than smooth-wrr.",
+};
+
+function updateStrategyHelper() {
+  const sel = document.getElementById("cfgStrategy");
+  const hint = document.getElementById("strategyHint");
+  const val = sel ? sel.value : "smooth-wrr";
+  if (hint) {
+    hint.textContent = STRATEGY_HINTS[val] || STRATEGY_HINTS["smooth-wrr"];
+  }
+  document.querySelectorAll("#strategyPresets .preset-btn").forEach(btn => {
+    btn.classList.toggle("active", btn.dataset.strategy === val);
+  });
+}
+
 function renderConfigInterfaces(selectedMap) {
   const tbody = document.getElementById("cfgIfacesBody");
   if (!detectedInterfaces.length) {
-    tbody.innerHTML = '<tr><td colspan="4" class="muted">No interface detected.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="5" class="muted">No interface detected.</td></tr>';
+    updateConfigWeightUi();
     return;
   }
   tbody.innerHTML = detectedInterfaces.map((iface, idx) => {
     const keyLower = iface.name.toLowerCase();
     const matched = selectedMap.get(keyLower);
     const checked = matched ? "checked" : "";
-    const weight = matched ? matched.weight : 1;
+    const weight = matched ? Math.max(1, Math.min(MAX_TOTAL_WEIGHT, matched.weight)) : 5;
     const ips = [...iface.ipv4s, ...iface.ipv6s].join(", ");
     return `<tr>
       <td><input type="checkbox" class="iface-chk" data-idx="${idx}" ${checked} /></td>
       <td><strong>${esc(iface.name)}</strong></td>
       <td class="mono muted">${esc(ips)}</td>
-      <td><input type="number" class="iface-weight" data-idx="${idx}" min="1" max="100" value="${weight}" style="width:76px;" /></td>
+      <td><input type="number" class="iface-weight" data-idx="${idx}" data-prev="${weight}" min="1" max="${MAX_TOTAL_WEIGHT}" value="${weight}" style="width:76px;" /></td>
+      <td class="mono muted iface-share-cell" data-idx="${idx}">-</td>
     </tr>`;
   }).join("");
+  updateConfigWeightUi();
+}
+
+function getCheckedWeightInputs() {
+  const items = [];
+  document.querySelectorAll(".iface-chk:checked").forEach(chk => {
+    const idx = parseInt(chk.dataset.idx, 10);
+    const input = document.querySelector(`.iface-weight[data-idx="${idx}"]`);
+    if (input) items.push(input);
+  });
+  return items;
+}
+
+function updateConfigWeightUi() {
+  const checkedInputs = getCheckedWeightInputs();
+  const extras = splitLines("cfgExtraAddrs");
+  const extraWeight = extras.reduce((sum, raw) => sum + parseAddrSpec(raw).weight, 0);
+  const checkedSum = checkedInputs.reduce((sum, inp) => sum + Math.max(1, parseInt(inp.value, 10) || 1), 0);
+  const totalWeight = checkedSum + extraWeight;
+  const totalCount = checkedInputs.length + extras.length;
+
+  document.querySelectorAll(".iface-weight").forEach(inp => {
+    const idx = inp.dataset.idx;
+    const chk = document.querySelector(`.iface-chk[data-idx="${idx}"]`);
+    const cell = document.querySelector(`.iface-share-cell[data-idx="${idx}"]`);
+    const val = Math.max(1, Math.min(MAX_TOTAL_WEIGHT, parseInt(inp.value, 10) || 1));
+    inp.dataset.prev = String(val);
+    if (chk && chk.checked && totalWeight > 0) {
+      const pct = Math.round((val / totalWeight) * 100);
+      if (cell) cell.textContent = pct + "%";
+    } else if (cell) {
+      cell.textContent = "-";
+    }
+  });
+
+  const summary = document.getElementById("cfgWeightSummary");
+  if (summary) {
+    if (totalCount === 0) {
+      summary.textContent = "Total weight: 0 / 100";
+      summary.style.color = "";
+    } else if (totalWeight > MAX_TOTAL_WEIGHT) {
+      summary.textContent = `Total weight: ${totalWeight} / ${MAX_TOTAL_WEIGHT} — reduce weights to save (min ${totalCount}, max ${MAX_TOTAL_WEIGHT})`;
+      summary.style.color = "#fca5a5";
+    } else {
+      const modeNote = checkedInputs.length === 2 && extras.length === 0
+        ? " · auto-balanced pair"
+        : ` · min ${totalCount}, max ${MAX_TOTAL_WEIGHT}`;
+      summary.textContent = `Total weight: ${totalWeight} / ${MAX_TOTAL_WEIGHT}${modeNote}`;
+      summary.style.color = "";
+    }
+  }
+}
+
+function handleConfigWeightChange(input) {
+  const prev = Math.max(1, parseInt(input.dataset.prev, 10) || 1);
+  let next = Math.max(1, Math.min(MAX_TOTAL_WEIGHT, parseInt(input.value, 10) || 1));
+  const checkedInputs = getCheckedWeightInputs();
+  const extras = splitLines("cfgExtraAddrs");
+  const isChecked = checkedInputs.includes(input);
+
+  if (isChecked) {
+    const extraWeight = extras.reduce((sum, raw) => sum + parseAddrSpec(raw).weight, 0);
+    if (checkedInputs.length === 2 && extras.length === 0) {
+      const peer = checkedInputs.find(el => el !== input);
+      const peerPrev = Math.max(1, parseInt(peer.value, 10) || 1);
+      const delta = next - prev;
+      if (delta === 1 && prev === 1 && peerPrev === 1) {
+        next = 6;
+        peer.value = "4";
+      } else if (delta === -1 && prev === 1 && peerPrev === 1) {
+        next = 4;
+        peer.value = "6";
+      } else if (Math.abs(delta) === 1 && peerPrev - delta >= 1 && next + (peerPrev - delta) <= MAX_TOTAL_WEIGHT) {
+        peer.value = String(peerPrev - delta);
+      } else if (next + peerPrev > MAX_TOTAL_WEIGHT) {
+        next = Math.max(1, MAX_TOTAL_WEIGHT - peerPrev);
+      }
+    } else {
+      const othersSum = checkedInputs
+        .filter(el => el !== input)
+        .reduce((sum, el) => sum + Math.max(1, parseInt(el.value, 10) || 1), 0) + extraWeight;
+      if (next + othersSum > MAX_TOTAL_WEIGHT) {
+        next = Math.max(1, MAX_TOTAL_WEIGHT - othersSum);
+      }
+    }
+  }
+
+  input.value = String(next);
+  updateConfigWeightUi();
 }
 
 function updateConfigSingleIfaceWarning() {
@@ -1118,6 +1329,105 @@ function syncShortcutUi(info) {
   }
 }
 
+function syncTunUi(st) {
+  currentTunStatus = st || null;
+  const headerBtn = document.getElementById("tunModeBtn");
+  const card = document.getElementById("tunConfigCard");
+  if (!st || !st.supported) {
+    if (headerBtn) headerBtn.style.display = "none";
+    if (card) card.style.display = "none";
+    return;
+  }
+
+  if (headerBtn) {
+    headerBtn.style.display = "inline-block";
+    headerBtn.classList.toggle("active", !!st.active);
+    if (st.active) {
+      headerBtn.textContent = "TUN Mode: ON";
+      headerBtn.title = `Capturing all TCP/UDP traffic on ${st.adapter_name} (${st.tun_ip || ""})`;
+    } else if (!st.is_admin) {
+      headerBtn.textContent = "TUN Mode: Admin req.";
+      headerBtn.title = "Restart Dispatch as Administrator to enable TUN mode";
+    } else if (!st.dll_present) {
+      headerBtn.textContent = "TUN Mode: Setup";
+      headerBtn.title = "Import wintun-0.14.1.zip in Configuration to enable TUN mode";
+    } else {
+      headerBtn.textContent = "TUN Mode: OFF";
+      headerBtn.title = "Capture all apps (Steam, Epic, CLI, etc.) via Wintun";
+    }
+  }
+
+  if (card) card.style.display = "block";
+  const adminBadge = document.getElementById("tunAdminBadge");
+  if (adminBadge) {
+    adminBadge.textContent = st.is_admin ? "Admin: Yes" : "Admin: No";
+    adminBadge.className = "badge " + (st.is_admin ? "badge-ok" : "badge-warn");
+  }
+  const dllBadge = document.getElementById("tunDllBadge");
+  if (dllBadge) {
+    dllBadge.textContent = st.dll_present ? "Wintun DLL: Installed" : "Wintun DLL: Missing";
+    dllBadge.className = "badge " + (st.dll_present ? "badge-ok" : "badge-warn");
+    dllBadge.title = st.dll_path || "";
+  }
+  const stateBadge = document.getElementById("tunStateBadge");
+  if (stateBadge) {
+    stateBadge.textContent = st.active ? `ACTIVE (${st.active_tcp || 0} TCP / ${st.active_udp || 0} UDP)` : "OFF";
+    stateBadge.className = "badge " + (st.active ? "badge-ok" : "badge-info");
+  }
+
+  const setupBox = document.getElementById("tunDllSetupBox");
+  if (setupBox) setupBox.style.display = st.dll_present ? "none" : "block";
+  const dlLink = document.getElementById("tunDownloadLink");
+  if (dlLink && st.download_url) dlLink.href = st.download_url;
+  const zipName = document.getElementById("tunZipName");
+  if (zipName && st.wintun_version) zipName.textContent = `wintun-${st.wintun_version}.zip`;
+  const shaEl = document.getElementById("tunExpectedSha");
+  if (shaEl && st.expected_sha256) shaEl.textContent = st.expected_sha256;
+
+  const relaunchBtn = document.getElementById("relaunchAdminBtn");
+  if (relaunchBtn) relaunchBtn.style.display = st.is_admin ? "none" : "inline-block";
+
+  const errEl = document.getElementById("tunLastError");
+  if (errEl) {
+    if (st.last_error) {
+      errEl.textContent = st.last_error;
+      errEl.style.display = "block";
+    } else {
+      errEl.textContent = "";
+      errEl.style.display = "none";
+    }
+  }
+  syncSysProxyLock();
+}
+
+function syncSysProxyLock() {
+  const tunActive = !!(currentTunStatus && currentTunStatus.active);
+  const btn = document.getElementById("sysProxyBtn");
+  if (btn && !isStopping) {
+    btn.disabled = tunActive;
+    btn.title = tunActive
+      ? "Disabled while TUN mode is active (TUN captures all apps)"
+      : "Toggle Windows user system proxy";
+  }
+  const cfgTun = document.getElementById("cfgTun");
+  const cfgSysProxy = document.getElementById("cfgSysProxy");
+  if (cfgSysProxy) {
+    const locked = (cfgTun && cfgTun.checked) || (tunActive && !(cfgTun && !cfgTun.checked));
+    if (locked) {
+      cfgSysProxy.checked = false;
+      cfgSysProxy.disabled = true;
+      if (cfgSysProxy.parentElement) {
+        cfgSysProxy.parentElement.title = "Disabled while TUN mode is enabled";
+      }
+    } else {
+      cfgSysProxy.disabled = false;
+      if (cfgSysProxy.parentElement) {
+        cfgSysProxy.parentElement.title = "";
+      }
+    }
+  }
+}
+
 async function loadConfigAndInterfaces(isInitial = false) {
   try {
     const res = await fetch("/api/config");
@@ -1142,6 +1452,9 @@ async function loadConfigAndInterfaces(isInitial = false) {
     document.getElementById("cfgStatsInterval").value = cfg.stats_interval ?? 5;
     document.getElementById("cfgHealthTarget").value = cfg.health_check_target || "";
     document.getElementById("cfgSysProxy").checked = !!cfg.system_proxy;
+    document.getElementById("cfgTun").checked = !!cfg.tun;
+    document.getElementById("cfgTunAddress").value = cfg.tun_address || "198.18.0.1/24";
+    document.getElementById("cfgTunMtu").value = cfg.tun_mtu || 1500;
     document.getElementById("cfgTray").checked = !!cfg.tray;
     document.getElementById("cfgIpv4Only").checked = !!cfg.ipv4_only;
     document.getElementById("cfgNoLogFile").checked = !!cfg.no_log_file;
@@ -1157,6 +1470,9 @@ async function loadConfigAndInterfaces(isInitial = false) {
     document.getElementById("cfgRoutes").value = (cfg.routes || []).join("\n");
     document.getElementById("cfgProcRoutes").value = (cfg.process_routes || []).join("\n");
     syncShortcutUi(cfg.shortcut);
+    syncTunUi(cfg.tun_status);
+    syncSysProxyLock();
+    updateStrategyHelper();
 
     await loadInterfaces();
 
@@ -1193,6 +1509,9 @@ async function saveConfig() {
     stats_interval: parseInt(document.getElementById("cfgStatsInterval").value, 10) || 0,
     health_check_target: document.getElementById("cfgHealthTarget").value.trim(),
     system_proxy: document.getElementById("cfgSysProxy").checked,
+    tun: document.getElementById("cfgTun").checked,
+    tun_address: document.getElementById("cfgTunAddress").value.trim(),
+    tun_mtu: parseInt(document.getElementById("cfgTunMtu").value, 10) || 1500,
     tray: document.getElementById("cfgTray").checked,
     ipv4_only: document.getElementById("cfgIpv4Only").checked,
     no_log_file: document.getElementById("cfgNoLogFile").checked,
@@ -1348,6 +1667,7 @@ async function refresh() {
     const btn = document.getElementById("sysProxyBtn");
     btn.textContent = "Windows Proxy: " + (currentSysProxy ? "ON" : "OFF");
     btn.classList.toggle("active", currentSysProxy);
+    syncTunUi(data.tun);
 
     document.getElementById("kpiDl").textContent = fmtRate(data.total_dl_bps);
     document.getElementById("kpiUl").textContent = fmtRate(data.total_ul_bps);
@@ -1412,6 +1732,33 @@ async function refresh() {
           : "-";
         const eff = data.strategy === "adaptive" ? ` <span class="muted">(eff: ${i.effective_weight})</span>` : "";
         const ipEsc = esc(i.ip);
+        const isV6 = i.ip.includes(":");
+        const familyPeers = (data.interfaces || []).filter(other => other.ip.includes(":") === isV6);
+        const familyTotal = familyPeers.reduce((sum, other) => sum + (Number(other.weight) || 1), 0);
+        const targetPct = familyTotal > 0 ? Math.round(((Number(i.weight) || 1) / familyTotal) * 100) : 0;
+        let decDisabled = i.weight <= 1;
+        let decTitle = decDisabled ? "Minimum weight is 1" : "Decrease weight";
+        let incDisabled = familyTotal >= MAX_TOTAL_WEIGHT;
+        let incTitle = incDisabled ? "Total weight reached maximum (100)" : "Increase weight";
+        if (familyPeers.length === 2) {
+          const peer = familyPeers.find(other => other.ip !== i.ip);
+          const peerW = peer ? Number(peer.weight) : 1;
+          if (i.weight === 1 && peerW === 1) {
+            decDisabled = false;
+            incDisabled = false;
+            decTitle = "Shift to 4 / 6 (40% / 60%)";
+            incTitle = "Shift to 6 / 4 (60% / 40%)";
+          } else {
+            incDisabled = peerW <= 1;
+            incTitle = incDisabled
+              ? "Other interface is already at minimum weight (1) — use Pause to stop sending traffic to it"
+              : "Increase weight (counter-balances the other interface by -1)";
+            decTitle = decDisabled
+              ? "Minimum weight is 1"
+              : "Decrease weight (counter-balances the other interface by +1)";
+          }
+        }
+        const weightTitle = `Target share: ${targetPct}% (${i.weight}/${familyTotal})${data.strategy === "adaptive" ? " · adaptive mode adjusts effective weight automatically" : ""}`;
         return `<tr>
           <td class="cell-ellipsis" title="${esc(i.label)}"><span class="dot" style="background:${color}"></span><strong>${esc(i.label)}</strong></td>
           <td class="mono muted cell-ellipsis" title="${ipEsc}">${ipEsc}</td>
@@ -1424,11 +1771,11 @@ async function refresh() {
           <td class="cell-nowrap"><div>${fmtRate(i.dl_bps)}</div><div class="rate-sub">${fmtBytes(i.bytes_rx)}</div></td>
           <td class="cell-nowrap"><div>${fmtRate(i.ul_bps)}</div><div class="rate-sub">${fmtBytes(i.bytes_tx)}</div></td>
           <td class="cell-nowrap">${lat}</td>
-          <td class="cell-nowrap">
+          <td class="cell-nowrap" title="${esc(weightTitle)}">
             <span class="weight-ctrl">
-              <button class="small" onclick="chgWeight('${ipEsc}', ${Math.max(1, i.weight - 1)})">-</button>
+              <button class="small" ${decDisabled ? "disabled" : ""} title="${esc(decTitle)}" onclick="chgWeight('${ipEsc}', -1)">-</button>
               <span>${i.weight}</span>${eff}
-              <button class="small" onclick="chgWeight('${ipEsc}', ${Math.min(100, i.weight + 1)})">+</button>
+              <button class="small" ${incDisabled ? "disabled" : ""} title="${esc(incTitle)}" onclick="chgWeight('${ipEsc}', 1)">+</button>
             </span>
           </td>
           <td class="cell-nowrap">
@@ -1500,8 +1847,32 @@ async function togglePause(ip, paused) {
   catch (e) { showError(e.message); }
 }
 
-async function chgWeight(ip, weight) {
-  try { await postJson("/api/interface/weight", { ip, weight }); refresh(); }
+async function chgWeight(ip, delta) {
+  const list = (lastStatusData && lastStatusData.interfaces) || [];
+  const cur = list.find(i => i.ip === ip);
+  if (!cur) return;
+  const isV6 = ip.includes(":");
+  const familyPeers = list.filter(i => i.ip.includes(":") === isV6);
+  const curW = Number(cur.weight) || 1;
+  let payload;
+  if (familyPeers.length === 2) {
+    const peer = familyPeers.find(i => i.ip !== ip);
+    const peerW = peer ? (Number(peer.weight) || 1) : 1;
+    let newW = curW + delta;
+    let newPeerW = peerW - delta;
+    if (curW === 1 && peerW === 1) {
+      if (delta > 0) { newW = 6; newPeerW = 4; }
+      else { newW = 4; newPeerW = 6; }
+    }
+    if (newW < 1 || newPeerW < 1 || newW + newPeerW > MAX_TOTAL_WEIGHT) return;
+    payload = { ip, weight: newW, peer_ip: peer.ip, peer_weight: newPeerW };
+  } else {
+    const familyTotal = familyPeers.reduce((sum, i) => sum + (Number(i.weight) || 1), 0);
+    const newW = curW + delta;
+    if (newW < 1 || familyTotal + delta > MAX_TOTAL_WEIGHT) return;
+    payload = { ip, weight: newW };
+  }
+  try { await postJson("/api/interface/weight", payload); refresh(); }
   catch (e) { showError(e.message); }
 }
 
@@ -1511,26 +1882,122 @@ document.getElementById("strategySelect").addEventListener("change", async (e) =
 });
 
 document.getElementById("sysProxyBtn").addEventListener("click", async () => {
+  if (currentTunStatus && currentTunStatus.active) return;
   try { await postJson("/api/system-proxy", { enabled: !currentSysProxy }); refresh(); }
   catch (err) { showError(err.message); }
 });
 
+document.getElementById("cfgTun").addEventListener("change", () => {
+  syncSysProxyLock();
+});
+
+document.getElementById("tunModeBtn").addEventListener("click", async () => {
+  showError("");
+  const st = currentTunStatus;
+  if (!st || !st.supported) return;
+  if (!st.active && (!st.is_admin || !st.dll_present)) {
+    switchTab("config");
+    if (!st.dll_present) {
+      showError("Import the official wintun-0.14.1.zip file below first.");
+    } else if (!st.is_admin) {
+      showError("Restart Dispatch as Administrator to enable TUN mode.");
+    }
+    return;
+  }
+  try {
+    const res = await postJson("/api/tun", { enabled: !st.active });
+    if (res.tun) syncTunUi(res.tun);
+    if (res.enabled) {
+      showOk("TUN mode enabled: capturing all TCP/UDP traffic (Windows system proxy disabled).");
+    } else {
+      showOk("TUN mode disabled and virtual adapter removed.");
+    }
+    refresh();
+  } catch (err) {
+    showError(err.message);
+  }
+});
+
+document.getElementById("tunZipInput").addEventListener("change", async (e) => {
+  const file = e.target.files && e.target.files[0];
+  if (!file) return;
+  const hint = document.getElementById("tunImportHint");
+  showError("");
+  showOk("");
+  hint.textContent = "Verifying SHA-256 and extracting wintun.dll...";
+  try {
+    const bytes = await file.arrayBuffer();
+    const res = await fetch("/api/tun/import-zip", {
+      method: "POST",
+      headers: { "Content-Type": "application/zip" },
+      body: bytes,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || ("HTTP " + res.status));
+    }
+    if (data.tun) syncTunUi(data.tun);
+    showOk("SHA-256 verified! Installed wintun.dll to " + (data.dll_path || ""));
+  } catch (err) {
+    showError("Wintun import failed: " + err.message);
+    hint.textContent = "Dispatch verifies the ZIP SHA-256 before extracting wintun.dll.";
+  } finally {
+    e.target.value = "";
+  }
+});
+
+document.getElementById("relaunchAdminBtn").addEventListener("click", async () => {
+  showError("");
+  try {
+    await postJson("/api/relaunch-admin", { enable_tun: true });
+    showOk("Launching elevated Dispatch instance (accept the Windows UAC prompt). This window will close.");
+    isStopping = true;
+    syncRefreshTimer(false);
+  } catch (err) {
+    showError("Failed to restart as Administrator: " + err.message);
+  }
+});
+
 document.getElementById("stopAppBtn").addEventListener("click", async () => {
-  const confirmed = window.confirm("Stop Dispatch?\nThe Windows system proxy will be restored automatically.");
+  const hadTun = !!(currentTunStatus && currentTunStatus.active);
+  const hadProxy = !!currentSysProxy;
+  let confirmMsg = "Stop Dispatch?";
+  if (hadTun && hadProxy) {
+    confirmMsg += "\nTUN mode will be disabled (virtual adapter removed) and the Windows system proxy will be restored automatically.";
+  } else if (hadTun) {
+    confirmMsg += "\nTUN mode will be disabled and the virtual adapter will be removed automatically.";
+  } else if (hadProxy) {
+    confirmMsg += "\nThe Windows system proxy will be restored automatically.";
+  }
+  const confirmed = window.confirm(confirmMsg);
   if (!confirmed) return;
 
   const stopBtn = document.getElementById("stopAppBtn");
   const sysProxyBtn = document.getElementById("sysProxyBtn");
+  const tunModeBtn = document.getElementById("tunModeBtn");
   const strategySel = document.getElementById("strategySelect");
 
   isStopping = true;
   syncRefreshTimer(false);
   stopBtn.disabled = true;
   sysProxyBtn.disabled = true;
+  if (tunModeBtn) tunModeBtn.disabled = true;
   strategySel.disabled = true;
   stopBtn.textContent = "Stopping...";
 
   const markStopped = () => {
+    const msgEl = document.getElementById("stoppedMsg");
+    if (msgEl) {
+      if (hadTun && hadProxy) {
+        msgEl.textContent = "The application exited cleanly. TUN mode has been disabled (virtual adapter removed) and the Windows system proxy has been restored.";
+      } else if (hadTun) {
+        msgEl.textContent = "The application exited cleanly. TUN mode has been disabled and the virtual adapter has been removed.";
+      } else if (hadProxy) {
+        msgEl.textContent = "The application exited cleanly and the Windows system proxy has been restored.";
+      } else {
+        msgEl.textContent = "The application exited cleanly.";
+      }
+    }
     document.querySelector("header").style.display = "none";
     document.querySelector("main").style.display = "none";
     document.getElementById("viewStopped").style.display = "flex";
@@ -1545,6 +2012,7 @@ document.getElementById("stopAppBtn").addEventListener("click", async () => {
       isStopping = false;
       stopBtn.disabled = false;
       sysProxyBtn.disabled = false;
+      if (tunModeBtn) tunModeBtn.disabled = false;
       strategySel.disabled = false;
       stopBtn.textContent = "Stop";
       syncRefreshTimer(true);
@@ -1559,13 +2027,38 @@ document.getElementById("cfgIfacesBody").addEventListener("change", (e) => {
   if (e.target && e.target.classList.contains("iface-chk")) {
     ipv6ProbeResult = null;
     updateConfigSingleIfaceWarning();
+    updateConfigWeightUi();
     updateIpv6Advisor();
+  } else if (e.target && e.target.classList.contains("iface-weight")) {
+    handleConfigWeightChange(e.target);
   }
+});
+
+document.getElementById("equalizeWeightsBtn").addEventListener("click", () => {
+  const checked = getCheckedWeightInputs();
+  if (!checked.length) return;
+  const equal = checked.length * 5 <= MAX_TOTAL_WEIGHT
+    ? 5
+    : Math.max(1, Math.floor(MAX_TOTAL_WEIGHT / checked.length));
+  checked.forEach(inp => { inp.value = String(equal); });
+  updateConfigWeightUi();
+});
+
+document.getElementById("cfgStrategy").addEventListener("change", () => {
+  updateStrategyHelper();
+});
+
+document.getElementById("strategyPresets").addEventListener("click", (e) => {
+  const btn = e.target.closest(".preset-btn");
+  if (!btn || !btn.dataset.strategy) return;
+  document.getElementById("cfgStrategy").value = btn.dataset.strategy;
+  updateStrategyHelper();
 });
 
 document.getElementById("cfgExtraAddrs").addEventListener("input", () => {
   ipv6ProbeResult = null;
   updateConfigSingleIfaceWarning();
+  updateConfigWeightUi();
   updateIpv6Advisor();
 });
 

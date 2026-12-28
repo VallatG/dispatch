@@ -1,9 +1,9 @@
 [package]
 name = "dispatch-proxy"
-version = "0.3.0"
+version = "0.4.0"
 authors = ["Alexandre Kirszenberg <alex@kirszenberg.com>", "VallatG"]
 edition = "2021"
-rust-version = "1.88"
+rust-version = "1.91"
 description = "A hybrid SOCKS4/5 and HTTP/HTTPS proxy that balances traffic between network interfaces."
 license = "MIT OR Apache-2.0"
 keywords = ["socks", "http-proxy", "proxy", "load-balancer", "network"]
@@ -40,7 +40,7 @@ owo-colors = "4"
 directories = "6"
 term-table = "1"
 sysinfo = "0.34"
-socket2 = "0.5"
+socket2 = "0.6"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
@@ -50,6 +50,7 @@ windows-sys = { version = "0.59", features = [
   "Win32_NetworkManagement_Ndis",
   "Win32_Networking_WinInet",
   "Win32_Networking_WinSock",
+  "Win32_Security",
   "Win32_System_Console",
   "Win32_System_LibraryLoader",
   "Win32_System_Registry",
@@ -57,6 +58,11 @@ windows-sys = { version = "0.59", features = [
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }
+wintun = "0.5"
+netstack-smoltcp = "0.2"
+futures-util = "0.3"
+sha2 = "0.10"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

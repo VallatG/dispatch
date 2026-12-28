@@ -10,7 +10,7 @@ use crate::{
     auth::ProxyAuth,
     connect::{self, TargetHost},
     dispatcher::{LoadBalancer, LocalEndpoint},
-    stats::{MeteredStream, SourceStats},
+    stats::{ActivityTracker, MeteredStream, SourceStats},
 };
 
 const MAX_HEADER_BYTES: usize = 64 * 1024;
@@ -228,8 +228,13 @@ pub async fn handle_http(
                     src_stats.set_last_host(&target.to_string());
                 }
                 let stats = lb.stats().get(local_endpoint.ip);
-                let mut metered_server =
-                    MeteredStream::with_tracking(server_stream, stats, source.cloned(), None);
+                let activity = ActivityTracker::new();
+                let mut metered_server = MeteredStream::with_tracking(
+                    server_stream,
+                    stats,
+                    source.cloned(),
+                    Some(activity.clone()),
+                );
 
                 metered_server.write_all(&rewritten_headers).await?;
                 if is_chunked {
@@ -305,7 +310,31 @@ pub async fn handle_http(
                             client.write_all(&resp_pending).await?;
                             resp_pending.clear();
                         }
-                        tokio::io::copy(&mut metered_server, client).await?;
+                        if idle_timeout.is_zero() {
+                            tokio::io::copy(&mut metered_server, client).await?;
+                        } else {
+                            let check_step = (idle_timeout / 4)
+                                .clamp(Duration::from_millis(50), Duration::from_secs(5));
+                            let idle_fut = async {
+                                loop {
+                                    tokio::time::sleep(check_step).await;
+                                    if activity.idle_duration() >= idle_timeout {
+                                        return;
+                                    }
+                                }
+                            };
+                            tokio::select! {
+                                res = tokio::io::copy(&mut metered_server, client) => {
+                                    res?;
+                                }
+                                _ = idle_fut => {
+                                    tracing::debug!(
+                                        "Closing idle close-delimited HTTP response after {:?}",
+                                        idle_timeout
+                                    );
+                                }
+                            }
+                        }
                     }
                 }
                 client.flush().await?;

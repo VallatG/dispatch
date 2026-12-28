@@ -28,7 +28,9 @@ use crate::{
         SourceSnapshot, StatsRegistry,
     },
     system_proxy::{format_proxy_addr, SystemProxyController},
-    tray, web_ui,
+    tray,
+    tun::{self, TunController, TunRuntimeConfig},
+    web_ui,
 };
 
 const HEALTH_CHECK_INTERVAL: Duration = Duration::from_secs(5);
@@ -47,6 +49,10 @@ pub struct ServerConfig {
     pub system_proxy: bool,
     pub winhttp: bool,
     pub proxy_bypass: String,
+    pub tun: bool,
+    pub tun_address: String,
+    pub tun_mtu: u16,
+    pub wintun_dll: Option<PathBuf>,
     pub web_ui: Option<SocketAddr>,
     pub tray: bool,
     pub auth: Option<ProxyAuth>,
@@ -649,6 +655,38 @@ async fn start_server(
     let semaphore =
         (config.max_connections > 0).then(|| Arc::new(Semaphore::new(config.max_connections)));
 
+    let tun_ctrl = TunController::new(
+        lb.clone(),
+        proxy_ctrl.clone(),
+        TunRuntimeConfig {
+            address: config.tun_address.clone(),
+            mtu: config.tun_mtu,
+            wintun_dll: config.wintun_dll.clone(),
+        },
+        config.connect_timeout,
+        config.idle_timeout,
+        semaphore.clone(),
+    );
+
+    if config.tun && !config.onboarding {
+        match tun_ctrl.set_enabled(true) {
+            Ok(_) => {
+                println!(
+                    "TUN mode enabled on {} ({}) — capturing all TCP/UDP traffic",
+                    tun::TUN_ADAPTER_NAME.bold(),
+                    config.tun_address.bold()
+                );
+            }
+            Err(err) => {
+                eprintln!(
+                    "{}",
+                    format!("Warning: TUN mode not started: {err}").yellow()
+                );
+                tracing::warn!("TUN mode failed to start at launch: {}", err);
+            }
+        }
+    }
+
     let stats_task = (!config.stats_interval.is_zero()).then(|| {
         tokio::spawn(run_stats_reporter(
             lb.stats().clone(),
@@ -671,6 +709,7 @@ async fn start_server(
         let state = web_ui::WebUiState::new(
             lb.clone(),
             proxy_ctrl.clone(),
+            tun_ctrl.clone(),
             config.addr,
             config.config_path,
             config.initial_file_config,
@@ -713,6 +752,7 @@ async fn start_server(
             config.addr,
             config.web_ui,
             proxy_ctrl.clone(),
+            tun_ctrl.clone(),
             tray_shutdown_tx,
         )?;
         println!("System tray icon active.");
@@ -815,6 +855,11 @@ async fn start_server(
 
     if let Some(mut handle) = tray_handle.take() {
         handle.close();
+    }
+
+    if tun_ctrl.status().active {
+        tun_ctrl.shutdown();
+        println!("TUN mode disabled and virtual adapter removed.");
     }
 
     if proxy_ctrl.is_enabled() {

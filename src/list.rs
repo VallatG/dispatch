@@ -15,7 +15,9 @@ pub fn list() {
     for interface in NetworkInterface::show()
         .expect("failed to retrieve network interfaces")
         .into_iter()
-        .filter(|interface| !interface.addr.is_empty())
+        .filter(|interface| {
+            !interface.addr.is_empty() && !crate::net::is_dispatch_tun_interface(interface)
+        })
     {
         let addrs = {
             let mut addrs = get_valid_addresses(&interface.addr);

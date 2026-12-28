@@ -27,12 +27,15 @@ use crate::{
     routing::{DomainPattern, PinRule, ProcessRule, RoutingRules},
     shortcut,
     system_proxy::{self, SystemProxyController},
+    tun::{self, TunController, TunRuntimeConfig, TunStatus},
 };
 
 const DASHBOARD_HTML: &str = include_str!("web_ui.html");
 const FAVICON_ICO: &[u8] = include_bytes!("../assets/dispatch.ico");
 const MAX_HISTORY_SAMPLES: usize = 60;
 const MAX_HTTP_REQ_BYTES: usize = 64 * 1024;
+const MAX_ZIP_UPLOAD_BYTES: usize = 2 * 1024 * 1024;
+const MAX_TOTAL_WEIGHT: usize = 100;
 const VIEWER_ACTIVE_WINDOW_SECS: u64 = 65;
 const NEVER_POLLED: u64 = u64::MAX;
 const IPV4_PROBE_TARGET: SocketAddr =
@@ -173,6 +176,7 @@ impl HistoryTracker {
 pub struct WebUiState {
     pub lb: LoadBalancer,
     pub proxy_ctrl: SystemProxyController,
+    pub tun_ctrl: TunController,
     pub listen_addr: SocketAddr,
     pub started_at: Instant,
     pub config_path: PathBuf,
@@ -183,9 +187,11 @@ pub struct WebUiState {
 }
 
 impl WebUiState {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         lb: LoadBalancer,
         proxy_ctrl: SystemProxyController,
+        tun_ctrl: TunController,
         listen_addr: SocketAddr,
         config_path: PathBuf,
         initial_config: FileConfig,
@@ -194,6 +200,7 @@ impl WebUiState {
         Self {
             lb,
             proxy_ctrl,
+            tun_ctrl,
             listen_addr,
             started_at: Instant::now(),
             config_path,
@@ -348,7 +355,12 @@ async fn handle_request(mut socket: TcpStream, state: WebUiState) -> Result<()> 
         }
     }
 
-    if content_length > MAX_HTTP_REQ_BYTES {
+    let max_body_bytes = if method == "POST" && path == "/api/tun/import-zip" {
+        MAX_ZIP_UPLOAD_BYTES
+    } else {
+        MAX_HTTP_REQ_BYTES
+    };
+    if content_length > max_body_bytes {
         write_response(
             &mut socket,
             "413 Payload Too Large",
@@ -366,9 +378,13 @@ async fn handle_request(mut socket: TcpStream, state: WebUiState) -> Result<()> 
         }
         buf.extend_from_slice(&chunk[..n]);
     }
-    let body =
-        String::from_utf8_lossy(&buf[header_end..buf.len().min(header_end + content_length)])
-            .to_string();
+    let body_end = buf.len().min(header_end + content_length);
+    let raw_body = &buf[header_end..body_end];
+    let body = if method == "POST" && path == "/api/tun/import-zip" {
+        String::new()
+    } else {
+        String::from_utf8_lossy(raw_body).to_string()
+    };
 
     if method == "GET" && (path == "/" || path == "/index.html") {
         write_response(
@@ -434,6 +450,78 @@ async fn handle_request(mut socket: TcpStream, state: WebUiState) -> Result<()> 
                 .await?;
                 return Ok(());
             }
+        }
+
+        if path == "/api/tun/import-zip" {
+            let zip_vec = raw_body.to_vec();
+            let tun_ctrl = state.tun_ctrl.clone();
+            let res =
+                tokio::task::spawn_blocking(move || tun_ctrl.import_wintun_zip_bytes(&zip_vec))
+                    .await;
+            let (status, payload) = match res {
+                Ok(Ok(dll_path)) => (
+                    "200 OK",
+                    format!(
+                        r#"{{"ok":true,"dll_path":"{}","tun":{}}}"#,
+                        escape_json(&dll_path.to_string_lossy()),
+                        tun_status_json(&state.tun_ctrl.status())
+                    ),
+                ),
+                Ok(Err(err)) => (
+                    "400 Bad Request",
+                    format!(r#"{{"error":"{}"}}"#, escape_json(&err.to_string())),
+                ),
+                Err(err) => (
+                    "500 Internal Server Error",
+                    format!(r#"{{"error":"{}"}}"#, escape_json(&err.to_string())),
+                ),
+            };
+            write_response(
+                &mut socket,
+                status,
+                "application/json; charset=utf-8",
+                payload.as_bytes(),
+            )
+            .await?;
+            return Ok(());
+        }
+
+        if path == "/api/relaunch-admin" {
+            let enable_tun = json_get_bool(&body, "enable_tun").unwrap_or(true);
+            if enable_tun {
+                let mut cfg = state.active_config.lock().expect("config poisoned");
+                cfg.tun = Some(true);
+                cfg.system_proxy = Some(false);
+                let has_addresses = cfg.addresses.as_ref().is_some_and(|a| !a.is_empty());
+                if state.config_path.exists() || has_addresses {
+                    let _ = config::save_config(&state.config_path, &cfg);
+                }
+            }
+            match tun::relaunch_elevated(enable_tun) {
+                Ok(()) => {
+                    write_response(
+                        &mut socket,
+                        "200 OK",
+                        "application/json; charset=utf-8",
+                        br#"{"ok":true,"relaunching":true}"#,
+                    )
+                    .await?;
+                    let _ = socket.shutdown().await;
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    state.trigger_shutdown();
+                }
+                Err(err) => {
+                    let payload = format!(r#"{{"error":"{}"}}"#, escape_json(&err.to_string()));
+                    write_response(
+                        &mut socket,
+                        "400 Bad Request",
+                        "application/json; charset=utf-8",
+                        payload.as_bytes(),
+                    )
+                    .await?;
+                }
+            }
+            return Ok(());
         }
 
         if path == "/api/shutdown" {
@@ -617,6 +705,92 @@ fn handle_post_api(path: &str, body: &str, state: &WebUiState) -> (&'static str,
             else {
                 return ("400 Bad Request", r#"{"error":"invalid weight"}"#.into());
             };
+            if w.get() > MAX_TOTAL_WEIGHT {
+                return (
+                    "400 Bad Request",
+                    format!(r#"{{"error":"Weight cannot exceed {MAX_TOTAL_WEIGHT}"}}"#),
+                );
+            }
+
+            let peer_ip_opt = json_get_string(body, "peer_ip");
+            let peer_weight_opt = json_get_u64(body, "peer_weight");
+            if peer_ip_opt.is_some() || peer_weight_opt.is_some() {
+                let (Some(peer_ip_str), Some(peer_w_raw)) = (peer_ip_opt, peer_weight_opt) else {
+                    return (
+                        "400 Bad Request",
+                        r#"{"error":"provide both peer_ip and peer_weight"}"#.into(),
+                    );
+                };
+                let Ok(peer_ip) = peer_ip_str.parse::<IpAddr>() else {
+                    return ("400 Bad Request", r#"{"error":"invalid peer_ip"}"#.into());
+                };
+                let Some(peer_w) = NonZeroUsize::new(peer_w_raw as usize) else {
+                    return (
+                        "400 Bad Request",
+                        r#"{"error":"invalid peer_weight"}"#.into(),
+                    );
+                };
+                if ip == peer_ip || ip.is_ipv4() != peer_ip.is_ipv4() {
+                    return (
+                        "400 Bad Request",
+                        r#"{"error":"peer_ip must be a different interface in the same IP family"}"#
+                            .into(),
+                    );
+                }
+                let snapshots = state.lb.endpoint_snapshots();
+                let new_total: usize = snapshots
+                    .iter()
+                    .filter(|e| e.ip.is_ipv4() == ip.is_ipv4())
+                    .map(|e| {
+                        if e.ip == ip {
+                            w.get()
+                        } else if e.ip == peer_ip {
+                            peer_w.get()
+                        } else {
+                            e.weight
+                        }
+                    })
+                    .sum();
+                if new_total > MAX_TOTAL_WEIGHT {
+                    return (
+                        "400 Bad Request",
+                        format!(
+                            r#"{{"error":"Total weight across interfaces cannot exceed {MAX_TOTAL_WEIGHT}"}}"#
+                        ),
+                    );
+                }
+                if state.lb.set_weight_pair(ip, w, peer_ip, peer_w) {
+                    return (
+                        "200 OK",
+                        format!(
+                            r#"{{"ok":true,"weight":{},"peer_weight":{}}}"#,
+                            w.get(),
+                            peer_w.get()
+                        ),
+                    );
+                } else {
+                    return ("404 Not Found", r#"{"error":"interface not found"}"#.into());
+                }
+            }
+
+            let snapshots = state.lb.endpoint_snapshots();
+            if !snapshots.iter().any(|e| e.ip == ip) {
+                return ("404 Not Found", r#"{"error":"interface not found"}"#.into());
+            }
+            let new_total: usize = snapshots
+                .iter()
+                .filter(|e| e.ip.is_ipv4() == ip.is_ipv4())
+                .map(|e| if e.ip == ip { w.get() } else { e.weight })
+                .sum();
+            if new_total > MAX_TOTAL_WEIGHT {
+                return (
+                    "400 Bad Request",
+                    format!(
+                        r#"{{"error":"Total weight across interfaces cannot exceed {MAX_TOTAL_WEIGHT}"}}"#
+                    ),
+                );
+            }
+
             if state.lb.set_weight(ip, w) {
                 ("200 OK", format!(r#"{{"ok":true,"weight":{}}}"#, w.get()))
             } else {
@@ -630,6 +804,12 @@ fn handle_post_api(path: &str, body: &str, state: &WebUiState) -> (&'static str,
                     r#"{"error":"missing enabled bool"}"#.into(),
                 );
             };
+            if enabled && state.tun_ctrl.status().active {
+                return (
+                    "409 Conflict",
+                    r#"{"error":"Disable TUN mode before enabling Windows system proxy"}"#.into(),
+                );
+            }
             match state.proxy_ctrl.set_enabled(enabled) {
                 Ok(now_enabled) => (
                     "200 OK",
@@ -638,6 +818,44 @@ fn handle_post_api(path: &str, body: &str, state: &WebUiState) -> (&'static str,
                 Err(err) => (
                     "500 Internal Server Error",
                     format!(r#"{{"error":"{}"}}"#, escape_json(&err.to_string())),
+                ),
+            }
+        }
+        "/api/tun" => {
+            let Some(enabled) = json_get_bool(body, "enabled") else {
+                return (
+                    "400 Bad Request",
+                    r#"{"error":"missing enabled bool"}"#.into(),
+                );
+            };
+            match state.tun_ctrl.set_enabled(enabled) {
+                Ok(now_enabled) => {
+                    {
+                        let mut cfg = state.active_config.lock().expect("config poisoned");
+                        cfg.tun = Some(now_enabled);
+                        if now_enabled {
+                            cfg.system_proxy = Some(false);
+                        }
+                        if state.config_path.exists() {
+                            let _ = config::save_config(&state.config_path, &cfg);
+                        }
+                    }
+                    (
+                        "200 OK",
+                        format!(
+                            r#"{{"ok":true,"enabled":{now_enabled},"system_proxy_enabled":{},"tun":{}}}"#,
+                            state.proxy_ctrl.is_enabled(),
+                            tun_status_json(&state.tun_ctrl.status())
+                        ),
+                    )
+                }
+                Err(err) => (
+                    "400 Bad Request",
+                    format!(
+                        r#"{{"error":"{}","tun":{}}}"#,
+                        escape_json(&err.to_string()),
+                        tun_status_json(&state.tun_ctrl.status())
+                    ),
                 ),
             }
         }
@@ -717,6 +935,43 @@ fn handle_save_config(body: &str, state: &WebUiState) -> (&'static str, String) 
     }
     if let Some(v) = json_get_bool(body, "winhttp") {
         next.winhttp = Some(v);
+    }
+    if let Some(v) = json_get_bool(body, "tun") {
+        next.tun = Some(v);
+        if v {
+            next.system_proxy = Some(false);
+        }
+    }
+    if next.tun.unwrap_or(false) || (state.tun_ctrl.status().active && next.tun != Some(false)) {
+        next.system_proxy = Some(false);
+    }
+    if let Some(v) = json_get_string(body, "tun_address") {
+        let trimmed = v.trim();
+        let effective = if trimmed.is_empty() {
+            tun::DEFAULT_TUN_ADDRESS
+        } else {
+            trimmed
+        };
+        if let Err(err) = tun::parse_ipv4_cidr(effective) {
+            return (
+                "400 Bad Request",
+                format!(r#"{{"error":"{}"}}"#, escape_json(&err.to_string())),
+            );
+        }
+        next.tun_address = Some(effective.to_string());
+    }
+    if let Some(v) = json_get_u64(body, "tun_mtu") {
+        if !(576..=9000).contains(&v) {
+            return (
+                "400 Bad Request",
+                r#"{"error":"TUN MTU must be between 576 and 9000"}"#.into(),
+            );
+        }
+        next.tun_mtu = Some(v as u16);
+    }
+    if let Some(v) = json_get_string(body, "wintun_dll") {
+        let trimmed = v.trim();
+        next.wintun_dll = (!trimmed.is_empty()).then(|| trimmed.to_string());
     }
     if let Some(v) = json_get_string(body, "proxy_bypass") {
         let trimmed = v.trim();
@@ -834,6 +1089,16 @@ fn handle_save_config(body: &str, state: &WebUiState) -> (&'static str, String) 
         }
     };
 
+    let total_weight: usize = raw_specs.iter().map(|s| s.weight().get()).sum();
+    if total_weight > MAX_TOTAL_WEIGHT {
+        return (
+            "400 Bad Request",
+            format!(
+                r#"{{"error":"Total weight across interfaces cannot exceed {MAX_TOTAL_WEIGHT} (currently {total_weight})"}}"#
+            ),
+        );
+    }
+
     let routing = match build_routing_rules(&next) {
         Ok(r) => r,
         Err(err) => {
@@ -890,6 +1155,31 @@ fn handle_save_config(body: &str, state: &WebUiState) -> (&'static str, String) 
         if let Err(err) = state.proxy_ctrl.set_enabled(enable_proxy) {
             warnings.push(format!("System proxy: {err}"));
         }
+    }
+
+    state.tun_ctrl.update_runtime_config(TunRuntimeConfig {
+        address: next
+            .tun_address
+            .clone()
+            .unwrap_or_else(|| tun::DEFAULT_TUN_ADDRESS.to_string()),
+        mtu: next.tun_mtu.unwrap_or(tun::DEFAULT_TUN_MTU),
+        wintun_dll: next.wintun_dll.as_ref().map(PathBuf::from),
+    });
+
+    let tun_runtime_changed = prev.tun_address != next.tun_address
+        || prev.tun_mtu != next.tun_mtu
+        || prev.wintun_dll != next.wintun_dll;
+
+    if next.tun != prev.tun {
+        if let Some(want_tun) = next.tun {
+            if let Err(err) = state.tun_ctrl.set_enabled(want_tun) {
+                warnings.push(format!("TUN mode: {err}"));
+            }
+        }
+    } else if tun_runtime_changed && state.tun_ctrl.status().active {
+        warnings.push(
+            "TUN mode settings (subnet/MTU/DLL) take effect next time TUN mode is turned off and back on".to_string(),
+        );
     }
 
     if let Some(want_shortcut) = json_get_bool(body, "install_shortcut") {
@@ -1388,6 +1678,9 @@ fn build_interfaces_json() -> String {
     };
     let mut items = Vec::new();
     for iface in interfaces {
+        if net::is_dispatch_tun_interface(&iface) {
+            continue;
+        }
         let valid = net::get_valid_addresses(&iface.addr);
         if valid.is_empty() {
             continue;
@@ -1409,6 +1702,39 @@ fn build_interfaces_json() -> String {
         ));
     }
     format!("[{}]", items.join(","))
+}
+
+fn tun_status_json(st: &TunStatus) -> String {
+    let dll_path = st
+        .dll_path
+        .as_deref()
+        .map_or_else(|| "null".into(), |p| format!(r#""{}""#, escape_json(p)));
+    let tun_ip = st
+        .tun_ip
+        .as_deref()
+        .map_or_else(|| "null".into(), |p| format!(r#""{}""#, escape_json(p)));
+    let last_error = st
+        .last_error
+        .as_deref()
+        .map_or_else(|| "null".into(), |e| format!(r#""{}""#, escape_json(e)));
+    format!(
+        r#"{{"supported":{},"is_admin":{},"dll_present":{},"dll_path":{},"enabled":{},"active":{},"adapter_name":"{}","tun_ip":{},"mtu":{},"active_tcp":{},"active_udp":{},"last_error":{},"wintun_version":"{}","download_url":"{}","expected_sha256":"{}"}}"#,
+        st.supported,
+        st.is_admin,
+        st.dll_present,
+        dll_path,
+        st.enabled,
+        st.active,
+        escape_json(st.adapter_name),
+        tun_ip,
+        st.mtu,
+        st.active_tcp,
+        st.active_udp,
+        last_error,
+        escape_json(st.wintun_version),
+        escape_json(st.download_url),
+        escape_json(st.expected_sha256),
+    )
 }
 
 fn shortcut_json(st: &shortcut::ShortcutStatus) -> String {
@@ -1452,6 +1778,14 @@ fn build_config_json(state: &WebUiState) -> String {
     let health_check_target = cfg.health_check_target.as_deref().unwrap_or("1.1.1.1:443");
     let system_proxy = cfg.system_proxy.unwrap_or(false);
     let winhttp = cfg.winhttp.unwrap_or(false);
+    let tun_enabled = cfg.tun.unwrap_or(false);
+    let tun_address = cfg
+        .tun_address
+        .as_deref()
+        .unwrap_or(tun::DEFAULT_TUN_ADDRESS);
+    let tun_mtu = cfg.tun_mtu.unwrap_or(tun::DEFAULT_TUN_MTU);
+    let wintun_dll = cfg.wintun_dll.as_deref().unwrap_or("");
+    let tun_status = state.tun_ctrl.status();
     let proxy_bypass = cfg
         .proxy_bypass
         .as_deref()
@@ -1467,7 +1801,7 @@ fn build_config_json(state: &WebUiState) -> String {
     let shortcut_state = shortcut::status();
 
     format!(
-        r#"{{"config_path":"{}","needs_onboarding":{},"ip":"{}","port":{},"strategy":"{}","connect_timeout":{},"ipv4_only":{},"stats_interval":{},"refresh_interval":{},"max_connections":{},"idle_timeout":{},"health_check_target":"{}","system_proxy":{},"winhttp":{},"proxy_bypass":"{}","web_ui":"{}","web_ui_port":{},"tray":{},"no_log_file":{},"username":"{}","has_password":{},"sticky_hosts":{},"sticky_domains":{},"routes":{},"process_routes":{},"sticky_processes":{},"addresses":{},"shortcut":{}}}"#,
+        r#"{{"config_path":"{}","needs_onboarding":{},"ip":"{}","port":{},"strategy":"{}","connect_timeout":{},"ipv4_only":{},"stats_interval":{},"refresh_interval":{},"max_connections":{},"idle_timeout":{},"health_check_target":"{}","system_proxy":{},"winhttp":{},"proxy_bypass":"{}","tun":{},"tun_address":"{}","tun_mtu":{},"wintun_dll":"{}","tun_status":{},"web_ui":"{}","web_ui_port":{},"tray":{},"no_log_file":{},"username":"{}","has_password":{},"sticky_hosts":{},"sticky_domains":{},"routes":{},"process_routes":{},"sticky_processes":{},"addresses":{},"shortcut":{}}}"#,
         escape_json(&state.config_path.to_string_lossy()),
         needs_onboarding,
         escape_json(&ip),
@@ -1483,6 +1817,11 @@ fn build_config_json(state: &WebUiState) -> String {
         system_proxy,
         winhttp,
         escape_json(proxy_bypass),
+        tun_enabled,
+        escape_json(tun_address),
+        tun_mtu,
+        escape_json(wintun_dll),
+        tun_status_json(&tun_status),
         escape_json(&web_ui),
         web_ui_port,
         tray,
@@ -1660,13 +1999,14 @@ fn build_status_json(state: &WebUiState) -> String {
     drop(history_guard);
 
     format!(
-        r#"{{"listen_addr":"{}","uptime_secs":{},"needs_onboarding":{},"configured_interfaces_count":{},"strategy":"{}","system_proxy_enabled":{},"total_dl_bps":{:.1},"total_ul_bps":{:.1},"total_rx":{},"total_tx":{},"total_active":{},"interfaces":[{}],"sources":[{}],"history":[{}]}}"#,
+        r#"{{"listen_addr":"{}","uptime_secs":{},"needs_onboarding":{},"configured_interfaces_count":{},"strategy":"{}","system_proxy_enabled":{},"tun":{},"total_dl_bps":{:.1},"total_ul_bps":{:.1},"total_rx":{},"total_tx":{},"total_active":{},"interfaces":[{}],"sources":[{}],"history":[{}]}}"#,
         escape_json(&state.listen_addr.to_string()),
         state.started_at.elapsed().as_secs(),
         !state.lb.is_configured(),
         state.lb.configured_interface_count(),
         state.lb.strategy(),
         state.proxy_ctrl.is_enabled(),
+        tun_status_json(&state.tun_ctrl.status()),
         total_dl_bps,
         total_ul_bps,
         total_rx,
@@ -1950,9 +2290,18 @@ mod tests {
             "localhost".into(),
             false,
         );
+        let tun_ctrl = TunController::new(
+            lb.clone(),
+            proxy_ctrl.clone(),
+            TunRuntimeConfig::default(),
+            Duration::from_secs(10),
+            Duration::from_secs(300),
+            None,
+        );
         let state = WebUiState::new(
             lb.clone(),
             proxy_ctrl,
+            tun_ctrl,
             "127.0.0.1:1080".parse().unwrap(),
             PathBuf::from("unused.toml"),
             FileConfig::default(),
@@ -1995,10 +2344,19 @@ mod tests {
             std::env::temp_dir().join(format!("dispatch_web_ui_test_{}.toml", std::process::id()));
         let _ = std::fs::remove_file(&temp_cfg_path);
 
+        let tun_ctrl = TunController::new(
+            lb.clone(),
+            proxy_ctrl.clone(),
+            TunRuntimeConfig::default(),
+            Duration::from_secs(10),
+            Duration::from_secs(300),
+            None,
+        );
         let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
         let state = WebUiState::new(
             lb.clone(),
             proxy_ctrl,
+            tun_ctrl,
             "127.0.0.1:1080".parse().unwrap(),
             temp_cfg_path.clone(),
             FileConfig::default(),
@@ -2062,6 +2420,20 @@ mod tests {
         let status = send(addr, "GET /api/status HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").await;
         assert!(status.contains("\"strategy\":\"smooth-wrr\""));
         assert!(status.contains("\"configured_interfaces_count\":1"));
+        assert!(status.contains("\"tun\":{\"supported\":"));
+
+        // Invalid wintun zip import is rejected cleanly with 400 (never extracted)
+        let bad_zip = b"not a zip";
+        let zip_resp = send(
+            addr,
+            &format!(
+                "POST /api/tun/import-zip HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n\r\n{}",
+                bad_zip.len(),
+                std::str::from_utf8(bad_zip).unwrap()
+            ),
+        )
+        .await;
+        assert!(zip_resp.starts_with("HTTP/1.1 400 Bad Request"));
 
         let cfg_get = send(addr, "GET /api/config HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").await;
         assert!(cfg_get.starts_with("HTTP/1.1 200 OK"));
@@ -2202,6 +2574,32 @@ mod tests {
         .await;
         assert!(weight_resp.starts_with("HTTP/1.1 200 OK"));
         assert_eq!(lb.endpoint_snapshots()[0].weight, 7);
+
+        // Total weight > 100 is rejected on both /api/interface/weight and /api/config
+        let over_weight_body = r#"{"ip":"127.0.0.1","weight":101}"#;
+        let over_weight_resp = send(
+            addr,
+            &format!(
+                "POST /api/interface/weight HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n\r\n{}",
+                over_weight_body.len(),
+                over_weight_body
+            ),
+        )
+        .await;
+        assert!(over_weight_resp.starts_with("HTTP/1.1 400 Bad Request"));
+
+        let over_cfg_body = r#"{"addresses":["127.0.0.1/60","127.0.0.2/50"]}"#;
+        let over_cfg_resp = send(
+            addr,
+            &format!(
+                "POST /api/config HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n\r\n{}",
+                over_cfg_body.len(),
+                over_cfg_body
+            ),
+        )
+        .await;
+        assert!(over_cfg_resp.starts_with("HTTP/1.1 400 Bad Request"));
+        assert!(over_cfg_resp.contains("cannot exceed 100"));
 
         // Foreign Origin rejected on /api/probe-ipv6
         let probe_forbidden = send(
@@ -2476,5 +2874,77 @@ mod tests {
         assert_eq!(s.recommendation, "keep_dual_stack");
         assert_eq!(s.v6_ok, 2);
         assert_eq!(s.v6_broken, 1);
+    }
+
+    #[test]
+    fn paired_weight_update_and_total_cap() {
+        let ip1: IpAddr = "192.168.1.10".parse().unwrap();
+        let ip2: IpAddr = "10.0.0.10".parse().unwrap();
+        let lb = LoadBalancer::from_endpoints(
+            vec![
+                (
+                    LocalEndpoint {
+                        ip: ip1,
+                        if_index: Some(1),
+                        label: "Ethernet".into(),
+                    },
+                    NonZeroUsize::new(5).unwrap(),
+                ),
+                (
+                    LocalEndpoint {
+                        ip: ip2,
+                        if_index: Some(2),
+                        label: "Phone".into(),
+                    },
+                    NonZeroUsize::new(5).unwrap(),
+                ),
+            ],
+            DispatchStrategy::SmoothWrr,
+        );
+        let proxy_ctrl = SystemProxyController::new(
+            "127.0.0.1:1080".parse().unwrap(),
+            "localhost".into(),
+            false,
+        );
+        let tun_ctrl = TunController::new(
+            lb.clone(),
+            proxy_ctrl.clone(),
+            TunRuntimeConfig::default(),
+            Duration::from_secs(10),
+            Duration::from_secs(300),
+            None,
+        );
+        let state = WebUiState::new(
+            lb.clone(),
+            proxy_ctrl,
+            tun_ctrl,
+            "127.0.0.1:1080".parse().unwrap(),
+            PathBuf::from("unused_pair.toml"),
+            FileConfig::default(),
+            None,
+        );
+
+        let (st, resp) = handle_post_api(
+            "/api/interface/weight",
+            r#"{"ip":"192.168.1.10","weight":6,"peer_ip":"10.0.0.10","peer_weight":4}"#,
+            &state,
+        );
+        assert_eq!(st, "200 OK");
+        assert!(resp.contains("\"weight\":6"));
+        assert!(resp.contains("\"peer_weight\":4"));
+        let snaps = lb.endpoint_snapshots();
+        assert_eq!(snaps.iter().find(|e| e.ip == ip1).unwrap().weight, 6);
+        assert_eq!(snaps.iter().find(|e| e.ip == ip2).unwrap().weight, 4);
+
+        let (st_over, _) = handle_post_api(
+            "/api/interface/weight",
+            r#"{"ip":"192.168.1.10","weight":60,"peer_ip":"10.0.0.10","peer_weight":50}"#,
+            &state,
+        );
+        assert_eq!(st_over, "400 Bad Request");
+        // Atomic: unchanged after rejection
+        let snaps_after = lb.endpoint_snapshots();
+        assert_eq!(snaps_after.iter().find(|e| e.ip == ip1).unwrap().weight, 6);
+        assert_eq!(snaps_after.iter().find(|e| e.ip == ip2).unwrap().weight, 4);
     }
 }

@@ -7,6 +7,8 @@ use tracing::instrument;
 
 #[instrument]
 pub fn bind_socket(addr: IpAddr, if_index: Option<u32>) -> std::io::Result<TcpSocket> {
+    ensure_safe_outbound_if_index(if_index)?;
+
     let socket = match addr {
         IpAddr::V4(_) => TcpSocket::new_v4()?,
         IpAddr::V6(_) => TcpSocket::new_v6()?,
@@ -31,6 +33,8 @@ pub fn bind_socket(addr: IpAddr, if_index: Option<u32>) -> std::io::Result<TcpSo
 
 #[instrument]
 pub fn bind_udp_socket(addr: IpAddr, if_index: Option<u32>) -> std::io::Result<UdpSocket> {
+    ensure_safe_outbound_if_index(if_index)?;
+
     let domain = match addr {
         IpAddr::V4(_) => Domain::IPV4,
         IpAddr::V6(_) => Domain::IPV6,
@@ -200,6 +204,37 @@ fn apply_tcp_unicast_if(_socket: &TcpSocket, _addr: IpAddr, _if_index: u32) {}
 #[cfg(not(any(windows, unix)))]
 fn apply_udp_unicast_if(_socket: &Socket, _addr: IpAddr, _if_index: u32) {}
 
+pub fn is_dispatch_tun_interface(iface: &NetworkInterface) -> bool {
+    if iface
+        .name
+        .eq_ignore_ascii_case(crate::tun::TUN_ADAPTER_NAME)
+    {
+        return true;
+    }
+    let tun_idx = crate::tun::active_tun_if_index();
+    if tun_idx != 0 && iface.index == tun_idx {
+        return true;
+    }
+    iface.addr.iter().any(|addr| match addr.ip() {
+        IpAddr::V4(v4) => crate::tun::is_tun_ipv4(v4),
+        IpAddr::V6(_) => false,
+    })
+}
+
+fn ensure_safe_outbound_if_index(if_index: Option<u32>) -> std::io::Result<()> {
+    let tun_idx = crate::tun::active_tun_if_index();
+    if tun_idx == 0 {
+        return Ok(());
+    }
+    match if_index {
+        Some(idx) if idx != 0 && idx != tun_idx => Ok(()),
+        _ => Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "Refusing to bind outbound socket without a physical interface while TUN mode is active",
+        )),
+    }
+}
+
 pub fn find_interface_index(ip: IpAddr, interfaces: &[NetworkInterface]) -> Option<u32> {
     interfaces
         .iter()
@@ -264,9 +299,15 @@ mod change_watcher {
 
     unsafe extern "system" fn iface_change_cb(
         callercontext: *const c_void,
-        _row: *const MIB_IPINTERFACE_ROW,
+        row: *const MIB_IPINTERFACE_ROW,
         _notificationtype: MIB_NOTIFICATION_TYPE,
     ) {
+        if !row.is_null() {
+            let tun_idx = crate::tun::active_tun_if_index();
+            if tun_idx != 0 && (*row).InterfaceIndex == tun_idx {
+                return;
+            }
+        }
         if !callercontext.is_null() {
             let notify = &*(callercontext as *const Arc<Notify>);
             notify.notify_one();
@@ -275,9 +316,15 @@ mod change_watcher {
 
     unsafe extern "system" fn addr_change_cb(
         callercontext: *const c_void,
-        _row: *const MIB_UNICASTIPADDRESS_ROW,
+        row: *const MIB_UNICASTIPADDRESS_ROW,
         _notificationtype: MIB_NOTIFICATION_TYPE,
     ) {
+        if !row.is_null() {
+            let tun_idx = crate::tun::active_tun_if_index();
+            if tun_idx != 0 && (*row).InterfaceIndex == tun_idx {
+                return;
+            }
+        }
         if !callercontext.is_null() {
             let notify = &*(callercontext as *const Arc<Notify>);
             notify.notify_one();

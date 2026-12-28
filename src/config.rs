@@ -20,6 +20,10 @@ pub struct FileConfig {
     pub system_proxy: Option<bool>,
     pub winhttp: Option<bool>,
     pub proxy_bypass: Option<String>,
+    pub tun: Option<bool>,
+    pub tun_address: Option<String>,
+    pub tun_mtu: Option<u16>,
+    pub wintun_dll: Option<String>,
     pub username: Option<String>,
     pub password: Option<String>,
     pub no_log_file: Option<bool>,
@@ -159,6 +163,24 @@ pub fn serialize_toml_config(cfg: &FileConfig) -> String {
             escape_toml_string(bypass)
         ));
     }
+    if let Some(tun) = cfg.tun {
+        out.push_str(&format!("tun = {tun}\n"));
+    }
+    if let Some(ref tun_address) = cfg.tun_address {
+        out.push_str(&format!(
+            "tun_address = \"{}\"\n",
+            escape_toml_string(tun_address)
+        ));
+    }
+    if let Some(tun_mtu) = cfg.tun_mtu {
+        out.push_str(&format!("tun_mtu = {tun_mtu}\n"));
+    }
+    if let Some(ref wintun_dll) = cfg.wintun_dll {
+        out.push_str(&format!(
+            "wintun_dll = \"{}\"\n",
+            escape_toml_string(wintun_dll)
+        ));
+    }
     if let Some(ref web_ui) = cfg.web_ui {
         out.push_str(&format!("web_ui = \"{web_ui}\"\n"));
     }
@@ -294,6 +316,24 @@ pub fn parse_toml_config(input: &str) -> Result<FileConfig> {
             "system_proxy" => cfg.system_proxy = Some(parse_bool(&full_val, line_no)?),
             "winhttp" => cfg.winhttp = Some(parse_bool(&full_val, line_no)?),
             "proxy_bypass" => cfg.proxy_bypass = Some(parse_string(&full_val, line_no)?),
+            "tun" => cfg.tun = Some(parse_bool(&full_val, line_no)?),
+            "tun_address" => {
+                let s = parse_string(&full_val, line_no)?;
+                crate::tun::parse_ipv4_cidr(&s)
+                    .with_context(|| format!("Line {}: invalid tun_address `{}`", line_no, s))?;
+                cfg.tun_address = Some(s);
+            }
+            "tun_mtu" => {
+                let v = parse_u64(&full_val, line_no)?;
+                if !(576..=9000).contains(&v) {
+                    return Err(eyre!(
+                        "Line {}: tun_mtu must be between 576 and 9000",
+                        line_no
+                    ));
+                }
+                cfg.tun_mtu = Some(v as u16);
+            }
+            "wintun_dll" => cfg.wintun_dll = Some(parse_string(&full_val, line_no)?),
             "username" => cfg.username = Some(parse_string(&full_val, line_no)?),
             "password" => cfg.password = Some(parse_string(&full_val, line_no)?),
             "no_log_file" => cfg.no_log_file = Some(parse_bool(&full_val, line_no)?),
@@ -582,6 +622,10 @@ addresses = [
             system_proxy: Some(true),
             winhttp: Some(false),
             proxy_bypass: Some("localhost;127.0.0.1;<local>".into()),
+            tun: Some(false),
+            tun_address: Some("198.18.0.1/24".into()),
+            tun_mtu: Some(1500),
+            wintun_dll: Some("C:\\Dispatch\\wintun.dll".into()),
             username: Some("alice".into()),
             password: Some("p\"a\\ss".into()),
             no_log_file: Some(true),

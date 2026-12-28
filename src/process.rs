@@ -499,6 +499,190 @@ fn find_owning_pid_v6(
 }
 
 #[cfg(windows)]
+pub fn identify_tun_tcp_process(
+    local_addr: SocketAddr,
+    remote_addr: SocketAddr,
+) -> (Option<u32>, String) {
+    if let Some(pid) = find_owning_pid(local_addr, remote_addr) {
+        let name = get_process_exe_name(pid).unwrap_or_else(|| format!("pid:{pid}"));
+        return (Some(pid), name);
+    }
+    (None, local_addr.ip().to_string())
+}
+
+#[cfg(windows)]
+pub fn identify_tun_udp_process(local_addr: SocketAddr) -> (Option<u32>, String) {
+    if let Some(pid) = find_owning_udp_pid(local_addr) {
+        let name = get_process_exe_name(pid).unwrap_or_else(|| format!("pid:{pid}"));
+        return (Some(pid), name);
+    }
+    (None, local_addr.ip().to_string())
+}
+
+#[cfg(windows)]
+fn find_owning_udp_pid(local_addr: SocketAddr) -> Option<u32> {
+    match local_addr {
+        SocketAddr::V4(v4) => find_owning_udp_pid_v4(v4),
+        SocketAddr::V6(v6) => find_owning_udp_pid_v6(v6),
+    }
+}
+
+#[cfg(windows)]
+fn find_owning_udp_pid_v4(local: std::net::SocketAddrV4) -> Option<u32> {
+    use std::{net::Ipv4Addr, ptr};
+    use windows_sys::Win32::{
+        Foundation::{ERROR_INSUFFICIENT_BUFFER, NO_ERROR},
+        NetworkManagement::IpHelper::{
+            GetExtendedUdpTable, MIB_UDPROW_OWNER_PID, MIB_UDPTABLE_OWNER_PID, UDP_TABLE_OWNER_PID,
+        },
+        Networking::WinSock::AF_INET,
+    };
+
+    let mut size: u32 = 0;
+    let mut buffer: Vec<u64> = Vec::new();
+
+    for _ in 0..3 {
+        let res = unsafe {
+            GetExtendedUdpTable(
+                if buffer.is_empty() {
+                    ptr::null_mut()
+                } else {
+                    buffer.as_mut_ptr().cast()
+                },
+                &mut size,
+                0,
+                AF_INET as u32,
+                UDP_TABLE_OWNER_PID,
+                0,
+            )
+        };
+
+        if res == ERROR_INSUFFICIENT_BUFFER {
+            buffer.resize((size as usize).div_ceil(std::mem::size_of::<u64>()), 0);
+            continue;
+        }
+        if res != NO_ERROR || buffer.is_empty() {
+            return None;
+        }
+
+        let buf_bytes = buffer.len() * std::mem::size_of::<u64>();
+        if buf_bytes < std::mem::size_of::<u32>() {
+            return None;
+        }
+        let table_ptr = buffer.as_ptr().cast::<MIB_UDPTABLE_OWNER_PID>();
+        let num_entries = unsafe { ptr::addr_of!((*table_ptr).dwNumEntries).read_unaligned() };
+        let rows_ptr = unsafe { ptr::addr_of!((*table_ptr).table).cast::<MIB_UDPROW_OWNER_PID>() };
+        let rows_offset = (rows_ptr as usize).saturating_sub(buffer.as_ptr() as usize);
+        let required = (num_entries as usize)
+            .checked_mul(std::mem::size_of::<MIB_UDPROW_OWNER_PID>())
+            .and_then(|n| n.checked_add(rows_offset));
+        if required.is_none_or(|r| r > buf_bytes) {
+            return None;
+        }
+        let rows = unsafe { std::slice::from_raw_parts(rows_ptr, num_entries as usize) };
+
+        let target_ip = *local.ip();
+        let target_port = local.port();
+        let mut wildcard_pid = None;
+
+        for row in rows {
+            let local_port = port_from_mib(row.dwLocalPort);
+            if local_port != target_port {
+                continue;
+            }
+            let local_ip = Ipv4Addr::from(row.dwLocalAddr.to_ne_bytes());
+            if local_ip == target_ip {
+                return Some(row.dwOwningPid);
+            }
+            if local_ip.is_unspecified() && wildcard_pid.is_none() {
+                wildcard_pid = Some(row.dwOwningPid);
+            }
+        }
+        return wildcard_pid;
+    }
+
+    None
+}
+
+#[cfg(windows)]
+fn find_owning_udp_pid_v6(local: std::net::SocketAddrV6) -> Option<u32> {
+    use std::{net::Ipv6Addr, ptr};
+    use windows_sys::Win32::{
+        Foundation::{ERROR_INSUFFICIENT_BUFFER, NO_ERROR},
+        NetworkManagement::IpHelper::{
+            GetExtendedUdpTable, MIB_UDP6ROW_OWNER_PID, MIB_UDP6TABLE_OWNER_PID,
+            UDP_TABLE_OWNER_PID,
+        },
+        Networking::WinSock::AF_INET6,
+    };
+
+    let mut size: u32 = 0;
+    let mut buffer: Vec<u64> = Vec::new();
+
+    for _ in 0..3 {
+        let res = unsafe {
+            GetExtendedUdpTable(
+                if buffer.is_empty() {
+                    ptr::null_mut()
+                } else {
+                    buffer.as_mut_ptr().cast()
+                },
+                &mut size,
+                0,
+                AF_INET6 as u32,
+                UDP_TABLE_OWNER_PID,
+                0,
+            )
+        };
+
+        if res == ERROR_INSUFFICIENT_BUFFER {
+            buffer.resize((size as usize).div_ceil(std::mem::size_of::<u64>()), 0);
+            continue;
+        }
+        if res != NO_ERROR || buffer.is_empty() {
+            return None;
+        }
+
+        let buf_bytes = buffer.len() * std::mem::size_of::<u64>();
+        if buf_bytes < std::mem::size_of::<u32>() {
+            return None;
+        }
+        let table_ptr = buffer.as_ptr().cast::<MIB_UDP6TABLE_OWNER_PID>();
+        let num_entries = unsafe { ptr::addr_of!((*table_ptr).dwNumEntries).read_unaligned() };
+        let rows_ptr = unsafe { ptr::addr_of!((*table_ptr).table).cast::<MIB_UDP6ROW_OWNER_PID>() };
+        let rows_offset = (rows_ptr as usize).saturating_sub(buffer.as_ptr() as usize);
+        let required = (num_entries as usize)
+            .checked_mul(std::mem::size_of::<MIB_UDP6ROW_OWNER_PID>())
+            .and_then(|n| n.checked_add(rows_offset));
+        if required.is_none_or(|r| r > buf_bytes) {
+            return None;
+        }
+        let rows = unsafe { std::slice::from_raw_parts(rows_ptr, num_entries as usize) };
+
+        let target_ip = *local.ip();
+        let target_port = local.port();
+        let mut wildcard_pid = None;
+
+        for row in rows {
+            let local_port = port_from_mib(row.dwLocalPort);
+            if local_port != target_port {
+                continue;
+            }
+            let local_ip = Ipv6Addr::from(row.ucLocalAddr);
+            if local_ip == target_ip {
+                return Some(row.dwOwningPid);
+            }
+            if local_ip.is_unspecified() && wildcard_pid.is_none() {
+                wildcard_pid = Some(row.dwOwningPid);
+            }
+        }
+        return wildcard_pid;
+    }
+
+    None
+}
+
+#[cfg(windows)]
 fn get_process_exe_name(pid: u32) -> Option<String> {
     use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::Path};
     use windows_sys::Win32::{

@@ -83,6 +83,12 @@ pub struct RawWeightedAddress {
     weight: NonZeroUsize,
 }
 
+impl RawWeightedAddress {
+    pub fn weight(&self) -> NonZeroUsize {
+        self.weight
+    }
+}
+
 impl FromStr for RawWeightedAddress {
     type Err = eyre::Report;
 
@@ -189,17 +195,23 @@ impl WeightedAddress {
         ipv4_only: bool,
         strict: bool,
     ) -> Result<ResolveOutcome> {
-        let interfaces_by_name = interfaces
+        let filtered_interfaces: Vec<&NetworkInterface> = interfaces
             .iter()
-            .map(|interface| (interface.name.as_str(), interface))
+            .filter(|iface| !crate::net::is_dispatch_tun_interface(iface))
+            .collect();
+        let interfaces_by_name = filtered_interfaces
+            .iter()
+            .map(|interface| (interface.name.as_str(), *interface))
             .collect::<HashMap<_, _>>();
+        let owned_filtered: Vec<NetworkInterface> =
+            filtered_interfaces.into_iter().cloned().collect();
 
         let mut resolved = Vec::with_capacity(addresses.len());
         let mut missing = Vec::new();
 
         'interfaces: for RawWeightedAddress { interface, weight } in addresses {
             if let Some(net_interface) =
-                find_named_interface(interface.as_str(), &interfaces_by_name, interfaces)
+                find_named_interface(interface.as_str(), &interfaces_by_name, &owned_filtered)
             {
                 let mut ipv4_addrs = vec![];
                 let mut ipv6_addrs = vec![];
@@ -1042,6 +1054,36 @@ impl LoadBalancer {
         }
     }
 
+    pub fn set_weight_pair(
+        &self,
+        ip: IpAddr,
+        weight: NonZeroUsize,
+        peer_ip: IpAddr,
+        peer_weight: NonZeroUsize,
+    ) -> bool {
+        let mut inner = self.inner.lock().expect("load balancer mutex poisoned");
+        let has_first = match ip {
+            IpAddr::V4(_) => inner.ipv4.entries.iter().any(|e| e.endpoint.ip == ip),
+            IpAddr::V6(_) => inner.ipv6.entries.iter().any(|e| e.endpoint.ip == ip),
+        };
+        let has_peer = match peer_ip {
+            IpAddr::V4(_) => inner.ipv4.entries.iter().any(|e| e.endpoint.ip == peer_ip),
+            IpAddr::V6(_) => inner.ipv6.entries.iter().any(|e| e.endpoint.ip == peer_ip),
+        };
+        if !has_first || !has_peer {
+            return false;
+        }
+        match ip {
+            IpAddr::V4(_) => inner.ipv4.set_weight(ip, weight),
+            IpAddr::V6(_) => inner.ipv6.set_weight(ip, weight),
+        };
+        match peer_ip {
+            IpAddr::V4(_) => inner.ipv4.set_weight(peer_ip, peer_weight),
+            IpAddr::V6(_) => inner.ipv6.set_weight(peer_ip, peer_weight),
+        };
+        true
+    }
+
     pub fn report_connect_latency(&self, ip: IpAddr, latency: Duration) {
         let mut inner = self.inner.lock().expect("load balancer mutex poisoned");
         match ip {
@@ -1088,6 +1130,28 @@ impl LoadBalancer {
             .ipv6
             .entries
             .len()
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn is_ipv4_only(&self) -> bool {
+        self.inner
+            .lock()
+            .expect("load balancer mutex poisoned")
+            .ipv4_only
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn all_active_endpoints(&self) -> Vec<LocalEndpoint> {
+        let inner = self.inner.lock().expect("load balancer mutex poisoned");
+        let now = Instant::now();
+        inner
+            .ipv4
+            .entries
+            .iter()
+            .chain(inner.ipv6.entries.iter())
+            .filter(|e| e.is_selectable(now))
+            .map(|e| e.endpoint.clone())
+            .collect()
     }
 
     pub fn quarantined_endpoints(&self) -> Vec<LocalEndpoint> {

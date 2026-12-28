@@ -18,25 +18,27 @@ mod imp {
                 GetWindowLongPtrW, IsWindowVisible, LoadIconW, LoadImageW, PostMessageW,
                 PostQuitMessage, RegisterClassW, SetForegroundWindow, SetWindowLongPtrW,
                 ShowWindow, TrackPopupMenu, TranslateMessage, GWLP_USERDATA, IDI_APPLICATION,
-                IMAGE_ICON, LR_SHARED, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG,
-                SM_CXSMICON, SM_CYSMICON, SW_HIDE, SW_SHOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
-                TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_CLOSE, WM_DESTROY, WM_LBUTTONDBLCLK,
-                WM_RBUTTONUP, WM_USER, WNDCLASSW,
+                IMAGE_ICON, LR_SHARED, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING,
+                MF_UNCHECKED, MSG, SM_CXSMICON, SM_CYSMICON, SW_HIDE, SW_SHOW, TPM_BOTTOMALIGN,
+                TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_CLOSE, WM_DESTROY,
+                WM_LBUTTONDBLCLK, WM_RBUTTONUP, WM_USER, WNDCLASSW,
             },
         },
     };
 
-    use crate::system_proxy::SystemProxyController;
+    use crate::{system_proxy::SystemProxyController, tun::TunController};
 
     const WM_TRAY_ICON: u32 = WM_USER + 1;
     const CMD_TOGGLE_PROXY: usize = 1001;
     const CMD_OPEN_WEB_UI: usize = 1002;
     const CMD_TOGGLE_CONSOLE: usize = 1003;
     const CMD_QUIT: usize = 1004;
+    const CMD_TOGGLE_TUN: usize = 1005;
 
     struct TrayContext {
         web_ui_addr: Option<SocketAddr>,
         proxy_ctrl: SystemProxyController,
+        tun_ctrl: TunController,
         shutdown_tx: Option<oneshot::Sender<()>>,
         nid: NOTIFYICONDATAW,
     }
@@ -103,9 +105,31 @@ mod imp {
                 let hmenu = CreatePopupMenu();
                 if !hmenu.is_null() {
                     let proxy_on = ctx.proxy_ctrl.is_enabled();
-                    let proxy_flags = MF_STRING | if proxy_on { MF_CHECKED } else { MF_UNCHECKED };
-                    let proxy_label = to_wide_null("Windows System Proxy");
+                    let tun_st = ctx.tun_ctrl.status();
+                    let (proxy_flags, proxy_text) = if tun_st.active {
+                        (
+                            MF_STRING | MF_GRAYED,
+                            "Windows System Proxy (disabled in TUN mode)",
+                        )
+                    } else if proxy_on {
+                        (MF_STRING | MF_CHECKED, "Windows System Proxy")
+                    } else {
+                        (MF_STRING | MF_UNCHECKED, "Windows System Proxy")
+                    };
+                    let proxy_label = to_wide_null(proxy_text);
                     AppendMenuW(hmenu, proxy_flags, CMD_TOGGLE_PROXY, proxy_label.as_ptr());
+
+                    let (tun_flags, tun_text) = if !tun_st.is_admin {
+                        (MF_STRING | MF_GRAYED, "TUN Mode (Admin required)")
+                    } else if !tun_st.dll_present {
+                        (MF_STRING | MF_GRAYED, "TUN Mode (wintun.dll missing)")
+                    } else if tun_st.active {
+                        (MF_STRING | MF_CHECKED, "TUN Mode (All Apps)")
+                    } else {
+                        (MF_STRING | MF_UNCHECKED, "TUN Mode (All Apps)")
+                    };
+                    let tun_label = to_wide_null(tun_text);
+                    AppendMenuW(hmenu, tun_flags, CMD_TOGGLE_TUN, tun_label.as_ptr());
 
                     if ctx.web_ui_addr.is_some() {
                         let web_label = to_wide_null("Open Web UI");
@@ -136,8 +160,15 @@ mod imp {
 
                     match selected {
                         CMD_TOGGLE_PROXY => {
-                            if let Err(err) = ctx.proxy_ctrl.set_enabled(!proxy_on) {
-                                tracing::warn!("Tray failed to toggle system proxy: {}", err);
+                            if !tun_st.active {
+                                if let Err(err) = ctx.proxy_ctrl.set_enabled(!proxy_on) {
+                                    tracing::warn!("Tray failed to toggle system proxy: {}", err);
+                                }
+                            }
+                        }
+                        CMD_TOGGLE_TUN => {
+                            if let Err(err) = ctx.tun_ctrl.set_enabled(!tun_st.active) {
+                                tracing::warn!("Tray failed to toggle TUN mode: {}", err);
                             }
                         }
                         CMD_OPEN_WEB_UI => {
@@ -184,6 +215,7 @@ mod imp {
         listen_addr: SocketAddr,
         web_ui_addr: Option<SocketAddr>,
         proxy_ctrl: SystemProxyController,
+        tun_ctrl: TunController,
         shutdown_tx: oneshot::Sender<()>,
     ) -> Result<TrayHandle> {
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<usize>>(1);
@@ -260,6 +292,7 @@ mod imp {
                 let ctx = Box::new(TrayContext {
                     web_ui_addr,
                     proxy_ctrl,
+                    tun_ctrl,
                     shutdown_tx: Some(shutdown_tx),
                     nid,
                 });
@@ -292,7 +325,7 @@ mod imp {
     use eyre::{eyre, Result};
     use tokio::sync::oneshot;
 
-    use crate::system_proxy::SystemProxyController;
+    use crate::{system_proxy::SystemProxyController, tun::TunController};
 
     pub struct TrayHandle;
 
@@ -304,6 +337,7 @@ mod imp {
         _listen_addr: SocketAddr,
         _web_ui_addr: Option<SocketAddr>,
         _proxy_ctrl: SystemProxyController,
+        _tun_ctrl: TunController,
         _shutdown_tx: oneshot::Sender<()>,
     ) -> Result<TrayHandle> {
         Err(eyre!("--tray is currently only supported on Windows"))

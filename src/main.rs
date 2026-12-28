@@ -30,6 +30,7 @@ mod socks;
 mod stats;
 mod system_proxy;
 mod tray;
+mod tun;
 mod web_ui;
 
 const DEFAULT_WEB_UI_ADDR: &str = "127.0.0.1:9090";
@@ -69,6 +70,11 @@ enum Command {
         /// Also reset the system WinHTTP proxy (requires Administrator)
         #[arg(long)]
         winhttp: bool,
+    },
+    /// Verifies and extracts wintun.dll from an official user-downloaded wintun-0.14.1.zip archive
+    TunSetup {
+        /// Path to the official wintun-0.14.1.zip downloaded from https://www.wintun.net/
+        zip_path: PathBuf,
     },
     /// Starts the hybrid SOCKS4/5 (TCP+UDP) & HTTP/HTTPS proxy server
     Start {
@@ -135,6 +141,18 @@ enum Command {
         /// Semicolon-separated bypass list used with --system-proxy
         #[arg(long)]
         proxy_bypass: Option<String>,
+        /// Enable optional Windows TUN mode (Wintun) to capture all apps (requires Administrator)
+        #[arg(long)]
+        tun: bool,
+        /// Virtual IPv4 CIDR assigned to the Dispatch Wintun adapter [default: 198.18.0.1/24]
+        #[arg(long)]
+        tun_address: Option<String>,
+        /// MTU for the Dispatch Wintun adapter [default: 1500]
+        #[arg(long, value_parser = clap::value_parser!(u16).range(576..=9000))]
+        tun_mtu: Option<u16>,
+        /// Custom path to wintun.dll (defaults to next to dispatch.exe or %LOCALAPPDATA%\Dispatch\wintun.dll)
+        #[arg(long)]
+        wintun_dll: Option<PathBuf>,
         /// Require proxy authentication (username; requires --password)
         #[arg(long)]
         username: Option<String>,
@@ -170,6 +188,10 @@ struct StartInputs {
     system_proxy: bool,
     winhttp: bool,
     proxy_bypass: Option<String>,
+    tun: bool,
+    tun_address: Option<String>,
+    tun_mtu: Option<u16>,
+    wintun_dll: Option<PathBuf>,
     username: Option<String>,
     password: Option<String>,
     addresses: Vec<RawWeightedAddress>,
@@ -275,6 +297,18 @@ fn run_start(debug_stdout: bool, inputs: StartInputs) -> Result<()> {
         .or(file_cfg.proxy_bypass.clone())
         .unwrap_or_else(|| system_proxy::DEFAULT_PROXY_BYPASS.to_string());
 
+    let tun_address = inputs
+        .tun_address
+        .or(file_cfg.tun_address.clone())
+        .unwrap_or_else(|| tun::DEFAULT_TUN_ADDRESS.to_string());
+    let tun_mtu = inputs
+        .tun_mtu
+        .or(file_cfg.tun_mtu)
+        .unwrap_or(tun::DEFAULT_TUN_MTU);
+    let wintun_dll = inputs
+        .wintun_dll
+        .or_else(|| file_cfg.wintun_dll.as_ref().map(PathBuf::from));
+
     let username = inputs.username.or(file_cfg.username.clone());
     let password = inputs.password.or(file_cfg.password.clone());
     let auth = match (username, password) {
@@ -319,7 +353,13 @@ fn run_start(debug_stdout: bool, inputs: StartInputs) -> Result<()> {
             .tray
             .unwrap_or(cfg!(windows) && (onboarding || inputs.desktop_launch));
 
-    let system_proxy = if onboarding {
+    let tun = if onboarding {
+        false
+    } else {
+        inputs.tun || file_cfg.tun.unwrap_or(false)
+    };
+
+    let system_proxy = if onboarding || tun {
         false
     } else {
         inputs.system_proxy || file_cfg.system_proxy.unwrap_or(false)
@@ -353,8 +393,14 @@ fn run_start(debug_stdout: bool, inputs: StartInputs) -> Result<()> {
     initial_file_config.web_ui = web_ui;
     initial_file_config.tray = Some(tray);
     initial_file_config.proxy_bypass = Some(proxy_bypass.clone());
+    initial_file_config.tun_address = Some(tun_address.clone());
+    initial_file_config.tun_mtu = Some(tun_mtu);
+    initial_file_config.wintun_dll = wintun_dll
+        .as_ref()
+        .map(|p| p.to_string_lossy().into_owned());
     if !onboarding {
         initial_file_config.system_proxy = Some(system_proxy);
+        initial_file_config.tun = Some(tun);
     }
 
     let config = ServerConfig {
@@ -370,6 +416,10 @@ fn run_start(debug_stdout: bool, inputs: StartInputs) -> Result<()> {
         system_proxy,
         winhttp,
         proxy_bypass,
+        tun,
+        tun_address,
+        tun_mtu,
+        wintun_dll,
         web_ui,
         tray,
         auth,
@@ -457,6 +507,14 @@ fn main() -> Result<()> {
             }
         }
         Some(Command::ProxyReset { winhttp }) => system_proxy::reset_system_proxy(winhttp)?,
+        Some(Command::TunSetup { zip_path }) => {
+            let installed = tun::import_wintun_zip_file(&zip_path)?;
+            println!(
+                "Verified SHA-256 and installed Wintun {} to {}",
+                tun::WINTUN_VERSION,
+                installed.display()
+            );
+        }
         None => {
             let (config_path, file_cfg) = loaded_cfg.unwrap();
             run_start(
@@ -484,6 +542,10 @@ fn main() -> Result<()> {
                     system_proxy: false,
                     winhttp: false,
                     proxy_bypass: None,
+                    tun: false,
+                    tun_address: None,
+                    tun_mtu: None,
+                    wintun_dll: None,
                     username: None,
                     password: None,
                     addresses: Vec::new(),
@@ -512,6 +574,10 @@ fn main() -> Result<()> {
             system_proxy,
             winhttp,
             proxy_bypass,
+            tun,
+            tun_address,
+            tun_mtu,
+            wintun_dll,
             username,
             password,
             addresses,
@@ -543,6 +609,10 @@ fn main() -> Result<()> {
                     system_proxy,
                     winhttp,
                     proxy_bypass,
+                    tun,
+                    tun_address,
+                    tun_mtu,
+                    wintun_dll,
                     username,
                     password,
                     addresses,
