@@ -152,6 +152,68 @@ fn parse_proc_addr_v6(token: &str) -> Option<std::net::SocketAddrV6> {
 }
 
 #[cfg(any(target_os = "linux", test))]
+fn parse_proc_net_udp_v4(content: &str, local: std::net::SocketAddrV4) -> Option<u64> {
+    let mut wildcard_inode = None;
+    for line in content.lines().skip(1) {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 10 {
+            continue;
+        }
+        let Some(entry_local) = parse_proc_addr_v4(cols[1]) else {
+            continue;
+        };
+        if entry_local.port() != local.port() {
+            continue;
+        }
+        let Ok(inode) = cols[9].parse::<u64>() else {
+            continue;
+        };
+        if inode == 0 {
+            continue;
+        }
+        if entry_local.ip() == local.ip() {
+            return Some(inode);
+        }
+        if entry_local.ip().is_unspecified() && wildcard_inode.is_none() {
+            wildcard_inode = Some(inode);
+        }
+    }
+    wildcard_inode
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_proc_net_udp_v6(content: &str, local: SocketAddr) -> Option<u64> {
+    let mut wildcard_inode = None;
+    for line in content.lines().skip(1) {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 10 {
+            continue;
+        }
+        let Some(entry_local) = parse_proc_addr_v6(cols[1]) else {
+            continue;
+        };
+        if entry_local.port() != local.port() {
+            continue;
+        }
+        let Ok(inode) = cols[9].parse::<u64>() else {
+            continue;
+        };
+        if inode == 0 {
+            continue;
+        }
+        if socket_addrs_match(SocketAddr::V6(entry_local), local) {
+            return Some(inode);
+        }
+        let ip = entry_local.ip();
+        let is_any_mapped = ip.to_ipv4_mapped().is_some_and(|v4| v4.is_unspecified());
+        if (ip.is_unspecified() || is_any_mapped) && wildcard_inode.is_none() {
+            wildcard_inode = Some(inode);
+        }
+    }
+    wildcard_inode
+}
+
+#[cfg(any(target_os = "linux", test))]
 fn clean_linux_exe_name(raw_name: &str) -> Option<String> {
     let cleaned = raw_name
         .strip_suffix(" (deleted)")
@@ -161,8 +223,8 @@ fn clean_linux_exe_name(raw_name: &str) -> Option<String> {
 }
 
 #[cfg(target_os = "linux")]
-fn identify_linux_source(client_addr: SocketAddr, proxy_addr: SocketAddr) -> Option<String> {
-    let inode = match (client_addr, proxy_addr) {
+fn find_linux_tcp_inode(client_addr: SocketAddr, proxy_addr: SocketAddr) -> Option<u64> {
+    match (client_addr, proxy_addr) {
         (SocketAddr::V4(client), SocketAddr::V4(proxy)) => std::fs::read_to_string("/proc/net/tcp")
             .ok()
             .and_then(|c| parse_proc_net_tcp_v4(&c, client, proxy))
@@ -175,8 +237,28 @@ fn identify_linux_source(client_addr: SocketAddr, proxy_addr: SocketAddr) -> Opt
             .ok()
             .and_then(|c| parse_proc_net_tcp_v6(&c, client_addr, proxy_addr)),
         _ => None,
-    }?;
+    }
+}
 
+#[cfg(target_os = "linux")]
+fn find_linux_udp_inode(local_addr: SocketAddr) -> Option<u64> {
+    match local_addr {
+        SocketAddr::V4(local) => std::fs::read_to_string("/proc/net/udp")
+            .ok()
+            .and_then(|c| parse_proc_net_udp_v4(&c, local))
+            .or_else(|| {
+                std::fs::read_to_string("/proc/net/udp6")
+                    .ok()
+                    .and_then(|c| parse_proc_net_udp_v6(&c, local_addr))
+            }),
+        SocketAddr::V6(_) => std::fs::read_to_string("/proc/net/udp6")
+            .ok()
+            .and_then(|c| parse_proc_net_udp_v6(&c, local_addr)),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn find_linux_pid_and_name_by_inode(inode: u64) -> Option<(u32, String)> {
     let target_link = format!("socket:[{inode}]");
     let entries = std::fs::read_dir("/proc").ok()?;
 
@@ -207,19 +289,79 @@ fn identify_linux_source(client_addr: SocketAddr, proxy_addr: SocketAddr) -> Opt
                 .file_name()
                 .and_then(|n| clean_linux_exe_name(&n.to_string_lossy()))
             {
-                return Some(name);
+                return Some((pid, name));
             }
         }
         if let Ok(comm) = std::fs::read_to_string(entry.path().join("comm")) {
             let trimmed = comm.trim();
             if !trimmed.is_empty() {
-                return Some(trimmed.to_string());
+                return Some((pid, trimmed.to_string()));
             }
         }
-        return Some(format!("pid:{pid}"));
+        return Some((pid, format!("pid:{pid}")));
     }
 
     None
+}
+
+#[cfg(target_os = "linux")]
+fn identify_linux_source(client_addr: SocketAddr, proxy_addr: SocketAddr) -> Option<String> {
+    let inode = find_linux_tcp_inode(client_addr, proxy_addr)?;
+    find_linux_pid_and_name_by_inode(inode).map(|(_, name)| name)
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+pub async fn identify_tun_tcp_process_async(
+    local_addr: SocketAddr,
+    remote_addr: SocketAddr,
+) -> (Option<u32>, String) {
+    #[cfg(windows)]
+    {
+        identify_tun_tcp_process(local_addr, remote_addr)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        tokio::task::spawn_blocking(move || identify_tun_tcp_process(local_addr, remote_addr))
+            .await
+            .unwrap_or_else(|_| (None, local_addr.ip().to_string()))
+    }
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+pub async fn identify_tun_udp_process_async(local_addr: SocketAddr) -> (Option<u32>, String) {
+    #[cfg(windows)]
+    {
+        identify_tun_udp_process(local_addr)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        tokio::task::spawn_blocking(move || identify_tun_udp_process(local_addr))
+            .await
+            .unwrap_or_else(|_| (None, local_addr.ip().to_string()))
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn identify_tun_tcp_process(
+    local_addr: SocketAddr,
+    remote_addr: SocketAddr,
+) -> (Option<u32>, String) {
+    if let Some(inode) = find_linux_tcp_inode(local_addr, remote_addr) {
+        if let Some((pid, name)) = find_linux_pid_and_name_by_inode(inode) {
+            return (Some(pid), name);
+        }
+    }
+    (None, local_addr.ip().to_string())
+}
+
+#[cfg(target_os = "linux")]
+pub fn identify_tun_udp_process(local_addr: SocketAddr) -> (Option<u32>, String) {
+    if let Some(inode) = find_linux_udp_inode(local_addr) {
+        if let Some((pid, name)) = find_linux_pid_and_name_by_inode(inode) {
+            return (Some(pid), name);
+        }
+    }
+    (None, local_addr.ip().to_string())
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -798,6 +940,77 @@ mod tests {
         assert_eq!(
             clean_linux_exe_name("firefox-bin (deleted)").as_deref(),
             Some("firefox-bin")
+        );
+    }
+
+    #[test]
+    fn linux_proc_net_udp_v4_and_v6_parsing() {
+        let encode_v4 = |ip: std::net::Ipv4Addr| format!("{:08X}", u32::from_ne_bytes(ip.octets()));
+        let tun_ip = std::net::Ipv4Addr::new(198, 18, 0, 1);
+        let any_v4 = std::net::Ipv4Addr::UNSPECIFIED;
+        let udp4 = format!(
+            "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops\n\
+             0: {}:C001 {}:0000 07 00000000:00000000 00:00000000 00000000  1000        0 55555 2 0 0\n\
+             1: {}:C001 {}:0000 07 00000000:00000000 00:00000000 00000000  1000        0 66666 2 0 0\n\
+             2: {}:C002 {}:0000 07 00000000:00000000 00:00000000 00000000  1000        0 77777 2 0 0\n",
+            encode_v4(any_v4),
+            encode_v4(any_v4),
+            encode_v4(tun_ip),
+            encode_v4(any_v4),
+            encode_v4(any_v4),
+            encode_v4(any_v4),
+        );
+        // Prefers exact IP match over wildcard on the same port.
+        assert_eq!(
+            parse_proc_net_udp_v4(&udp4, "198.18.0.1:49153".parse().unwrap()),
+            Some(66666)
+        );
+        // Falls back to wildcard 0.0.0.0 when no exact IP match exists.
+        assert_eq!(
+            parse_proc_net_udp_v4(&udp4, "198.18.0.1:49154".parse().unwrap()),
+            Some(77777)
+        );
+        assert_eq!(
+            parse_proc_net_udp_v4(&udp4, "198.18.0.1:50000".parse().unwrap()),
+            None
+        );
+
+        let encode_v6 = |ip: std::net::Ipv6Addr| -> String {
+            let b = ip.octets();
+            (0..4)
+                .map(|i| {
+                    let word =
+                        u32::from_ne_bytes([b[i * 4], b[i * 4 + 1], b[i * 4 + 2], b[i * 4 + 3]]);
+                    format!("{word:08X}")
+                })
+                .collect::<String>()
+        };
+        let tun6: std::net::Ipv6Addr = "fd00:d15c::1".parse().unwrap();
+        let any6 = std::net::Ipv6Addr::UNSPECIFIED;
+        let any6_mapped = std::net::Ipv4Addr::UNSPECIFIED.to_ipv6_mapped();
+        let udp6 = format!(
+            "  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops\n\
+             0: {}:C001 {}:0000 07 00000000:00000000 00:00000000 00000000  1000        0 88888 2 0 0\n\
+             1: {}:C001 {}:0000 07 00000000:00000000 00:00000000 00000000  1000        0 99999 2 0 0\n\
+             2: {}:C003 {}:0000 07 00000000:00000000 00:00000000 00000000  1000        0 12345 2 0 0\n",
+            encode_v6(any6),
+            encode_v6(any6),
+            encode_v6(tun6),
+            encode_v6(any6),
+            encode_v6(any6_mapped),
+            encode_v6(any6),
+        );
+        assert_eq!(
+            parse_proc_net_udp_v6(&udp6, "[fd00:d15c::1]:49153".parse().unwrap()),
+            Some(99999)
+        );
+        assert_eq!(
+            parse_proc_net_udp_v6(&udp6, "[fd00:d15c::2]:49153".parse().unwrap()),
+            Some(88888)
+        );
+        assert_eq!(
+            parse_proc_net_udp_v6(&udp6, "198.18.0.1:49155".parse().unwrap()),
+            Some(12345)
         );
     }
 

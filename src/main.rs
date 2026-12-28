@@ -141,16 +141,16 @@ enum Command {
         /// Semicolon-separated bypass list used with --system-proxy
         #[arg(long)]
         proxy_bypass: Option<String>,
-        /// Enable optional Windows TUN mode (Wintun) to capture all apps (requires Administrator)
+        /// Enable optional TUN mode (Windows Wintun or Linux /dev/net/tun) to capture all apps
         #[arg(long)]
         tun: bool,
-        /// Virtual IPv4 CIDR assigned to the Dispatch Wintun adapter [default: 198.18.0.1/24]
+        /// Virtual IPv4 CIDR assigned to the Dispatch TUN adapter [default: 198.18.0.1/24]
         #[arg(long)]
         tun_address: Option<String>,
-        /// MTU for the Dispatch Wintun adapter [default: 1500]
+        /// MTU for the Dispatch TUN adapter [default: 1500]
         #[arg(long, value_parser = clap::value_parser!(u16).range(576..=9000))]
         tun_mtu: Option<u16>,
-        /// Custom path to wintun.dll (defaults to next to dispatch.exe or %LOCALAPPDATA%\Dispatch\wintun.dll)
+        /// Custom path to wintun.dll (Windows only; defaults to next to dispatch.exe or %LOCALAPPDATA%\Dispatch\wintun.dll)
         #[arg(long)]
         wintun_dll: Option<PathBuf>,
         /// Require proxy authentication (username; requires --password)

@@ -1177,9 +1177,11 @@ fn handle_save_config(body: &str, state: &WebUiState) -> (&'static str, String) 
             }
         }
     } else if tun_runtime_changed && state.tun_ctrl.status().active {
-        warnings.push(
-            "TUN mode settings (subnet/MTU/DLL) take effect next time TUN mode is turned off and back on".to_string(),
-        );
+        #[cfg(windows)]
+        let msg = "TUN mode settings (subnet/MTU/DLL) take effect next time TUN mode is turned off and back on";
+        #[cfg(not(windows))]
+        let msg = "TUN mode settings (subnet/MTU) take effect next time TUN mode is turned off and back on";
+        warnings.push(msg.to_string());
     }
 
     if let Some(want_shortcut) = json_get_bool(body, "install_shortcut") {
@@ -1718,8 +1720,12 @@ fn tun_status_json(st: &TunStatus) -> String {
         .as_deref()
         .map_or_else(|| "null".into(), |e| format!(r#""{}""#, escape_json(e)));
     format!(
-        r#"{{"supported":{},"is_admin":{},"dll_present":{},"dll_path":{},"enabled":{},"active":{},"adapter_name":"{}","tun_ip":{},"mtu":{},"active_tcp":{},"active_udp":{},"last_error":{},"wintun_version":"{}","download_url":"{}","expected_sha256":"{}"}}"#,
+        r#"{{"supported":{},"backend":"{}","requires_driver":{},"can_relaunch_admin":{},"elevation_hint":"{}","is_admin":{},"dll_present":{},"dll_path":{},"enabled":{},"active":{},"adapter_name":"{}","tun_ip":{},"mtu":{},"active_tcp":{},"active_udp":{},"last_error":{},"wintun_version":"{}","download_url":"{}","expected_sha256":"{}"}}"#,
         st.supported,
+        escape_json(st.backend),
+        st.requires_driver,
+        st.can_relaunch_admin,
+        escape_json(st.elevation_hint),
         st.is_admin,
         st.dll_present,
         dll_path,

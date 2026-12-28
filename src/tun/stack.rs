@@ -27,7 +27,7 @@ use crate::{
     stats::{ActivityTracker, InterfaceStats, MeteredStream, SourceGuard, SourceStats},
 };
 
-use super::{should_capture_ip_packet, sni, windows::WintunDevice};
+use super::{sni, TunDevice};
 
 const RX_CHANNEL_CAPACITY: usize = 2048;
 const STACK_CHANNEL_SIZE: usize = 2048;
@@ -45,7 +45,7 @@ const UDP_SWEEP_INTERVAL: Duration = Duration::from_secs(10);
 
 pub struct TunRunningSession {
     shutdown_tx: watch::Sender<bool>,
-    device: Option<WintunDevice>,
+    device: Option<Box<dyn TunDevice>>,
     rx_thread: Option<thread::JoinHandle<()>>,
     tasks: Vec<JoinHandle<()>>,
 }
@@ -54,7 +54,7 @@ impl TunRunningSession {
     pub fn stop(mut self) {
         let _ = self.shutdown_tx.send(true);
         if let Some(ref device) = self.device {
-            let _ = device.session.shutdown();
+            device.shutdown();
         }
         for task in self.tasks.drain(..) {
             task.abort();
@@ -128,7 +128,7 @@ impl Drop for UdpNatEntry {
 #[allow(clippy::too_many_arguments)]
 pub fn start_tun_stack(
     handle: &Handle,
-    device: WintunDevice,
+    device: Box<dyn TunDevice>,
     mtu: u16,
     lb: LoadBalancer,
     connect_timeout: Duration,
@@ -151,6 +151,7 @@ pub fn start_tun_stack(
         .build()
         .map_err(|err| eyre!("Failed to initialize userspace TCP/IP stack: {err}"))?;
 
+    let (mut reader, writer) = device.spawn_io(mtu)?;
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
     let mut tasks = Vec::new();
@@ -165,17 +166,12 @@ pub fn start_tun_stack(
     let (mut stack_sink, mut stack_stream) = stack.split();
     let (rx_tx, mut rx_rx) = mpsc::channel::<Vec<u8>>(RX_CHANNEL_CAPACITY);
 
-    let session_rx = Arc::clone(&device.session);
     let rx_thread = thread::Builder::new()
         .name("dispatch-tun-rx".into())
         .spawn(move || {
-            while let Ok(pkt) = session_rx.receive_blocking() {
-                let bytes = pkt.bytes();
-                if !should_capture_ip_packet(bytes) {
-                    continue;
-                }
+            while let Some(pkt) = reader.recv_packet() {
                 // Non-blocking try_send prevents RX thread from stalling during shutdown or bursts.
-                let _ = rx_tx.try_send(bytes.to_vec());
+                let _ = rx_tx.try_send(pkt);
             }
         })
         .map_err(|err| eyre!("Failed to spawn TUN RX thread: {err}"))?;
@@ -188,19 +184,12 @@ pub fn start_tun_stack(
         }
     }));
 
-    let session_tx = Arc::clone(&device.session);
     tasks.push(handle.spawn(async move {
         while let Some(pkt_res) = stack_stream.next().await {
             let Ok(pkt) = pkt_res else {
                 continue;
             };
-            if pkt.len() > u16::MAX as usize {
-                continue;
-            }
-            if let Ok(mut send_pkt) = session_tx.allocate_send_packet(pkt.len() as u16) {
-                send_pkt.bytes_mut().copy_from_slice(&pkt);
-                session_tx.send_packet(send_pkt);
-            }
+            writer.send_packet(&pkt);
         }
     }));
 
@@ -295,7 +284,7 @@ async fn handle_tun_tcp(
     let local_addr = *tun_stream.local_addr();
     let remote_addr = *tun_stream.remote_addr();
 
-    let (pid, source_name) = process::identify_tun_tcp_process(local_addr, remote_addr);
+    let (pid, source_name) = process::identify_tun_tcp_process_async(local_addr, remote_addr).await;
     if pid == Some(self_pid) {
         return Ok(());
     }
@@ -451,7 +440,8 @@ async fn run_udp_relay(
                         }
                     }
 
-                    let (pid, source_name) = process::identify_tun_udp_process(src_addr);
+                    let (pid, source_name) =
+                        process::identify_tun_udp_process_async(src_addr).await;
                     if pid == Some(self_pid) {
                         continue;
                     }

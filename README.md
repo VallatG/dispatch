@@ -1,10 +1,18 @@
 # dispatch
 
-A hybrid SOCKS4/5 and HTTP/HTTPS proxy that balances traffic between network interfaces.
+Combine multiple internet connections (Ethernet, Wi-Fi, USB-tethered 4G/5G) through a hybrid SOCKS4/5 & HTTP/HTTPS proxy — with an optional TUN mode on **Windows** (Wintun) and **Linux** (`/dev/net/tun`) to capture all applications automatically.
 
-_Works on macOS, Windows, and Linux._
+_Supports **Windows**, **Linux**, and **macOS** (*experimental* — compiled and unit-tested in CI, not yet tested on real macOS hardware)._
 
-> **Note:** This repository is a modified fork of [alexkirsz/dispatch](https://github.com/alexkirsz/dispatch) (by Alexandre Kirszenberg, originally a Rust rewrite of [dispatch-proxy](https://github.com/alexkirsz/dispatch-proxy)), which is no longer actively maintained. It retains the original `MIT OR Apache-2.0` dual license and adds hybrid HTTP/HTTPS proxying, `adaptive` and `least-conn` strategies, domain and per-process routing, a local loopback-only Web UI dashboard, automatic Windows system proxy & system tray integration, IPv4/IPv6 probing, and cross-platform launcher shortcuts.
+### Highlights
+
+- **Single-port hybrid proxy**: auto-detects SOCKS4/5 (TCP + UDP) and HTTP/HTTPS (`CONNECT` and plain HTTP with keep-alive) on one port, with optional authentication.
+- **Optional TUN mode (Windows & Linux)**: captures all TCP/UDP traffic system-wide — including apps that ignore proxy settings (Steam, game launchers, CLI tools) — via Wintun (SHA-256 verified user-supplied driver import) on Windows and `/dev/net/tun` + policy routing (`fwmark`) on Linux.
+- **Smart load balancing & failover**: `smooth-wrr`, `adaptive`, `least-conn`, and `wrr` strategies with one-click use-case presets, relative weights, quarantine, and background probing.
+- **Per-app & per-domain routing**: pin specific processes or domains to a chosen interface and keep sensitive sessions sticky on one IP.
+- **Local Web UI & Windows desktop integration**: loopback-only dashboard with real-time throughput charts, onboarding, launcher shortcuts, automatic Windows system proxy, and system tray controls.
+
+> **Note:** This repository is a modified fork of [alexkirsz/dispatch](https://github.com/alexkirsz/dispatch) (by Alexandre Kirszenberg, originally a Rust rewrite of [dispatch-proxy](https://github.com/alexkirsz/dispatch-proxy)), which is no longer actively maintained. It retains the original `MIT OR Apache-2.0` dual license.
 
 ## Quick links
 
@@ -13,6 +21,7 @@ _Works on macOS, Windows, and Linux._
 - [Use Cases](#use-cases)
 - [Usage](#usage)
 - [Web UI & System Tray](#web-ui--system-tray)
+- [TUN Mode (Windows & Linux)](#tun-mode-windows--linux--all-applications-including-steam)
 - [Examples](#examples)
 - [How It Works](#how-it-works)
 - [License](#license)
@@ -21,7 +30,7 @@ _Works on macOS, Windows, and Linux._
 
 ### From pre-built binaries
 
-Pre-built archives for Windows, Linux, and macOS (with `SHA256SUMS.txt`) are published on the **Releases** page of this repository when a version tag (`v*`) is pushed.
+Pre-built archives for Windows, Linux, and macOS *(experimental)* (with `SHA256SUMS.txt`) are published on the **Releases** page of this repository when a version tag (`v*`) is pushed.
 
 ### Building from source
 
@@ -113,10 +122,10 @@ Options:
       --system-proxy                        Automatically enable the Windows user system proxy on start and restore it on exit
       --winhttp                            Also import/reset the Windows WinHTTP proxy when using --system-proxy (requires Administrator)
       --proxy-bypass <PROXY_BYPASS>        Semicolon-separated bypass list used with --system-proxy [default: localhost;127.0.0.1;192.168.*;10.*;<local>]
-      --tun                                Enable optional Windows TUN mode (Wintun) to capture all apps (requires Administrator)
-      --tun-address <CIDR>                 Virtual IPv4 CIDR assigned to the Dispatch Wintun adapter [default: 198.18.0.1/24]
-      --tun-mtu <MTU>                      MTU for the Dispatch Wintun adapter [default: 1500]
-      --wintun-dll <PATH>                  Custom path to wintun.dll (defaults to next to dispatch.exe or %LOCALAPPDATA%\Dispatch\wintun.dll)
+      --tun                                Enable optional TUN mode (Windows Wintun or Linux /dev/net/tun) to capture all apps
+      --tun-address <CIDR>                 Virtual IPv4 CIDR assigned to the Dispatch TUN adapter [default: 198.18.0.1/24]
+      --tun-mtu <MTU>                      MTU for the Dispatch TUN adapter [default: 1500]
+      --wintun-dll <PATH>                  Custom path to wintun.dll (Windows only; defaults to next to dispatch.exe or %LOCALAPPDATA%\Dispatch\wintun.dll)
       --username <USERNAME>                Require proxy authentication (username; requires --password)
       --password <PASSWORD>                Require proxy authentication (password; requires --username)
   -h, --help                               Print help
@@ -161,6 +170,7 @@ Weights are **relative ratios** (not Mbps limits): with **2 interfaces**, clicki
 
 On **Windows**, right-click the tray icon for quick controls (double-click to toggle the console window):
 
+- **`TUN Mode (All Apps)`** — toggle Windows Wintun capture on/off live (disables Windows System Proxy while active)
 - **`Windows System Proxy`** — toggle the user WinINet proxy on/off live
 - **`Open Web UI`** — open the local dashboard in your default browser
 - **`Show / Hide Console`** — show or hide the console window (console stats output pauses automatically while hidden)
@@ -170,7 +180,7 @@ On **macOS and Linux**, `--tray` is not supported yet — use the Web UI (`http:
 
 ### Platform support overview
 
-| Feature | Windows | macOS | Linux |
+| Feature | Windows | macOS *(experimental)* | Linux |
 | --- | --- | --- | --- |
 | Hybrid proxy (SOCKS4/5 TCP+UDP, HTTP/HTTPS) | Yes | Yes | Yes |
 | Outbound interface binding | `IP_UNICAST_IF` / `IPV6_UNICAST_IF` | `IP_BOUND_IF` / `IPV6_BOUND_IF` | `SO_BINDTOIFINDEX` |
@@ -179,9 +189,11 @@ On **macOS and Linux**, `--tray` is not supported yet — use the Web UI (`http:
 | Launcher shortcut (`dispatch shortcut`) | Start Menu `.lnk` | `~/Applications/Dispatch.app` | `~/.local/share/applications/dispatch.desktop` |
 | Interface hot-refresh | Event-driven (`NotifyIpInterfaceChange`) + polling | Polling (`--refresh-interval`) + error refresh | Polling (`--refresh-interval`) + error refresh |
 | Auto system proxy (`--system-proxy` / `proxy-reset`) | Yes (WinINet + optional WinHTTP) | Manual (System Settings / `networksetup` / env) | Manual (Desktop Settings / env) |
-| TUN mode (`--tun` / Wintun, all apps incl. Steam) | Yes (Admin + user-supplied `wintun.dll`) | Not supported | Not supported |
+| TUN mode (`--tun`, all apps incl. Steam) | Yes (Admin + user-supplied `wintun.dll`) | Not supported | Yes (`root` or `CAP_NET_ADMIN`, `/dev/net/tun`) |
 | System tray icon (`--tray`) | Yes | Not supported (use Web UI / CLI) | Not supported (use Web UI / CLI) |
 | Per-process tracking & routing | Yes (`GetExtendedTcpTable`) | Yes (`lsof`) | Yes (`/proc/net/tcp*` + `/proc/<pid>/fd`) |
+
+> **macOS status:** macOS binaries (`aarch64` and `x86_64`) are built and unit-tested in GitHub Actions CI, but have **not** been tested on real macOS hardware. Feedback and bug reports from macOS users are welcome.
 
 ## Examples
 
@@ -267,19 +279,44 @@ addresses = [
 ]
 ```
 
-### TUN mode (Windows — all applications including Steam)
+### TUN mode (Windows & Linux — all applications including Steam)
 
-Some applications (such as **Steam**, **Epic Games Launcher**, **Battle.net**, **EA App**, **Ubisoft Connect**, and many CLI tools/games) ignore the Windows system proxy settings. Optional **TUN mode** creates a temporary L3 virtual adapter (**Wintun**, named `Dispatch`) and captures TCP and UDP traffic automatically across all applications without configuring proxies inside each app.
+Some applications (such as **Steam**, **Epic Games Launcher**, **Battle.net**, **EA App**, **Ubisoft Connect**, and many CLI tools/games) ignore system proxy settings. Optional **TUN mode** creates a temporary L3 virtual adapter (**Wintun**, named `Dispatch` on Windows; `/dev/net/tun`, named `dispatch0` on Linux) and captures TCP and UDP traffic automatically across all applications without configuring proxies inside each app.
 
-**Setup (one time):**
+#### Windows setup (one time)
 
 1. Download the official **`wintun-0.14.1.zip`** archive yourself from [https://www.wintun.net/](https://www.wintun.net/) (Dispatch never downloads it automatically).
    - Expected SHA-256: `07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51`
 2. Import it using either:
-   - The **Web UI** (*Configuration* tab → **TUN Mode (All Apps — Windows)** → **Import `wintun-0.14.1.zip`**), or
+   - The **Web UI** (*Configuration* tab → **TUN Mode (All Apps — Windows Wintun)** → **Import `wintun-0.14.1.zip`**), or
    - The CLI: `dispatch tun-setup path\to\wintun-0.14.1.zip`
    Dispatch verifies the archive's SHA-256 **before** extracting the matching architecture's `wintun.dll` into `%LOCALAPPDATA%\Dispatch\wintun.dll`. (You may also place `wintun.dll` next to `dispatch.exe` or pass `--wintun-dll <PATH>`.)
 3. Run Dispatch **as Administrator** (or click **Restart as Administrator** in the Web UI), then toggle **TUN Mode** on in the Dashboard header, system tray, or start with `dispatch start --tun`.
+
+#### Linux setup & safety
+
+Linux TUN mode uses the kernel's native `/dev/net/tun` interface and requires `iproute2` (`ip` command) plus either `root` or the `CAP_NET_ADMIN` capability (no external driver download needed):
+
+- **Option 1 (no `sudo` on each run — recommended):**
+  ```sh
+  sudo setcap cap_net_admin=ep /path/to/dispatch
+  dispatch start --tun
+  ```
+- **Option 2 (run directly as root):**
+  ```sh
+  sudo dispatch start --tun
+  ```
+
+You can also toggle **TUN Mode** live from the Web UI header once running with `root` or `CAP_NET_ADMIN`.
+
+**Linux routing & safety:**
+
+- Dispatch never modifies your physical interfaces or the `main` routing table's default routes. It puts `default dev dispatch0` inside an isolated routing table (`table 51880`) and adds two policy rules:
+  - `pref 5190`: `lookup main suppress_prefixlength 0` (local/LAN routes in `main` always stay preferred)
+  - `pref 5200`: `not fwmark 0xd15a lookup 51880`
+- Dispatch marks its own outbound physical sockets with **`SO_MARK = 0xD15A`** (in addition to `SO_BINDTOIFINDEX`), so they bypass `table 51880` and never loop back into `dispatch0`.
+- On normal exit **or** forced kill (`SIGKILL`), the kernel destroys `dispatch0` and empties `table 51880` automatically; an empty table falls back to `main`, so you never lose connectivity. Any leftover `5190`/`5200` rules are cleaned up automatically on exit and on the next TUN start.
+- **Strict reverse-path filtering (`rp_filter = 1`) tip:** on multi-NIC Linux distributions that enforce strict RPF (some Ubuntu/Debian/Fedora setups), asymmetric return packets may be dropped. If a secondary interface stalls under TUN mode, switch RPF to loose mode (`sudo sysctl -w net.ipv4.conf.all.rp_filter=2`).
 
 > **Tip:** Applications that keep persistent HTTP keep-alive connection pools (such as game launchers like Steam, download managers, and browsers) may reuse already-open TCP sockets even across pause/resume. If an ongoing transfer does not pick up a change immediately (toggling TUN mode, pausing an interface, or updating strategy/routing), restart the application so it opens fresh connections.
 
@@ -323,7 +360,7 @@ Alternatively, configure it manually:
 3. Set **IP address** to `127.0.0.1` and **Port** to `1080`, then save.
 4. *(Optional, for apps using WinHTTP)* In an Administrator PowerShell: `netsh winhttp import proxy source=ie` (to revert later: `netsh winhttp reset proxy`).
 
-#### macOS (manual)
+#### macOS (manual, experimental)
 
 1. Start `dispatch start 172.20.10.2/7 192.168.1.20/3` (or interface names from `dispatch list`, e.g. `en5/7 en0/3`).
 2. **GUI**: open **System Settings → Network → (your active service) → Details… → Proxies**, enable **Web Proxy (HTTP)**, **Secure Web Proxy (HTTPS)**, and/or **SOCKS Proxy**, and set server `127.0.0.1`, port `1080`.

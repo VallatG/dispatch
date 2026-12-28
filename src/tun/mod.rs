@@ -1,6 +1,8 @@
 pub mod sni;
 
-#[cfg(windows)]
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(any(windows, target_os = "linux"))]
 mod stack;
 #[cfg(windows)]
 mod windows;
@@ -22,9 +24,14 @@ use tokio::sync::Semaphore;
 
 use crate::{dispatcher::LoadBalancer, system_proxy::SystemProxyController};
 
+#[cfg(target_os = "linux")]
+pub const TUN_ADAPTER_NAME: &str = "dispatch0";
+#[cfg(not(target_os = "linux"))]
 pub const TUN_ADAPTER_NAME: &str = "Dispatch";
+#[cfg(target_os = "linux")]
+pub const LINUX_TUN_FWMARK: u32 = 0xD15A;
 pub const DEFAULT_TUN_ADDRESS: &str = "198.18.0.1/24";
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 pub const DEFAULT_TUN_IPV6_ADDRESS: &str = "fd00:d15c::1/64";
 pub const DEFAULT_TUN_MTU: u16 = 1500;
 pub const WINTUN_VERSION: &str = "0.14.1";
@@ -40,14 +47,14 @@ pub fn active_tun_if_index() -> u32 {
     ACTIVE_TUN_IF_INDEX.load(Ordering::Acquire)
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 pub(crate) fn set_active_tun_identity(if_index: u32, ipv4: Ipv4Addr, prefix: u8) {
     ACTIVE_TUN_V4_IP.store(u32::from(ipv4), Ordering::Release);
     ACTIVE_TUN_V4_PREFIX.store(prefix, Ordering::Release);
     ACTIVE_TUN_IF_INDEX.store(if_index, Ordering::Release);
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 pub(crate) fn clear_active_tun_identity() {
     ACTIVE_TUN_IF_INDEX.store(0, Ordering::Release);
     ACTIVE_TUN_V4_IP.store(0, Ordering::Release);
@@ -93,7 +100,7 @@ pub fn parse_ipv4_cidr(s: &str) -> Result<(Ipv4Addr, u8)> {
     Ok((ip, prefix))
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 pub fn parse_ipv6_cidr(s: &str) -> Result<(Ipv6Addr, u8)> {
     let trimmed = s.trim();
     let (ip_str, prefix_str) = trimmed
@@ -124,7 +131,7 @@ pub fn ipv4_in_cidr(ip: Ipv4Addr, net_ip: Ipv4Addr, prefix: u8) -> bool {
     (u32::from(ip) & mask) == (u32::from(net_ip) & mask)
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 pub fn should_capture_ip_packet(pkt: &[u8]) -> bool {
     let Some(&first) = pkt.first() else {
         return false;
@@ -162,11 +169,28 @@ pub fn should_capture_ip_packet(pkt: &[u8]) -> bool {
     }
 }
 
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) trait TunPacketReader: Send + 'static {
+    fn recv_packet(&mut self) -> Option<Vec<u8>>;
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) trait TunPacketWriter: Send + Sync + 'static {
+    fn send_packet(&self, pkt: &[u8]);
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) trait TunDevice: Send + 'static {
+    fn spawn_io(&self, mtu: u16) -> Result<(Box<dyn TunPacketReader>, Box<dyn TunPacketWriter>)>;
+    fn shutdown(&self);
+}
+
 #[derive(Clone, Debug)]
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 pub struct TunRuntimeConfig {
     pub address: String,
     pub mtu: u16,
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub wintun_dll: Option<PathBuf>,
 }
 
@@ -183,6 +207,10 @@ impl Default for TunRuntimeConfig {
 #[derive(Clone, Debug)]
 pub struct TunStatus {
     pub supported: bool,
+    pub backend: &'static str,
+    pub requires_driver: bool,
+    pub can_relaunch_admin: bool,
+    pub elevation_hint: &'static str,
     pub is_admin: bool,
     pub dll_present: bool,
     pub dll_path: Option<String>,
@@ -207,7 +235,7 @@ struct TunInner {
     active_tun_ip: Option<String>,
     active_tcp: Arc<AtomicUsize>,
     active_udp: Arc<AtomicUsize>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     running: Option<stack::TunRunningSession>,
 }
 
@@ -240,7 +268,7 @@ impl TunController {
                 active_tun_ip: None,
                 active_tcp: Arc::new(AtomicUsize::new(0)),
                 active_udp: Arc::new(AtomicUsize::new(0)),
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "linux"))]
                 running: None,
             })),
             lb,
@@ -253,7 +281,37 @@ impl TunController {
     }
 
     pub fn is_supported() -> bool {
-        cfg!(windows)
+        cfg!(any(windows, target_os = "linux"))
+    }
+
+    pub fn backend_name() -> &'static str {
+        #[cfg(windows)]
+        {
+            "wintun"
+        }
+        #[cfg(target_os = "linux")]
+        {
+            "linux-tun"
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        {
+            "unsupported"
+        }
+    }
+
+    pub fn elevation_hint() -> &'static str {
+        #[cfg(windows)]
+        {
+            "Restart Dispatch as Administrator to enable TUN mode."
+        }
+        #[cfg(target_os = "linux")]
+        {
+            "Run with sudo or grant CAP_NET_ADMIN: sudo setcap cap_net_admin=ep $(which dispatch)"
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        {
+            ""
+        }
     }
 
     pub fn is_elevated() -> bool {
@@ -261,7 +319,11 @@ impl TunController {
         {
             windows::is_elevated()
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        {
+            linux::is_elevated()
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             false
         }
@@ -275,20 +337,32 @@ impl TunController {
     pub fn status(&self) -> TunStatus {
         let inner = self.inner.lock().expect("tun controller poisoned");
         #[cfg(windows)]
-        let resolved_dll = wintun_dll::resolve_dll_path(inner.cfg.wintun_dll.as_deref());
-        #[cfg(not(windows))]
-        let resolved_dll: Option<PathBuf> = None;
+        let (dll_present, dll_path) = {
+            let resolved = wintun_dll::resolve_dll_path(inner.cfg.wintun_dll.as_deref());
+            (
+                resolved.is_some(),
+                resolved.map(|p| p.to_string_lossy().into_owned()),
+            )
+        };
+        #[cfg(target_os = "linux")]
+        let (dll_present, dll_path) = (true, None);
+        #[cfg(not(any(windows, target_os = "linux")))]
+        let (dll_present, dll_path) = (false, None);
 
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         let active = inner.running.is_some();
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         let active = false;
 
         TunStatus {
             supported: Self::is_supported(),
+            backend: Self::backend_name(),
+            requires_driver: cfg!(windows),
+            can_relaunch_admin: cfg!(windows),
+            elevation_hint: Self::elevation_hint(),
             is_admin: Self::is_elevated(),
-            dll_present: resolved_dll.is_some(),
-            dll_path: resolved_dll.map(|p| p.to_string_lossy().into_owned()),
+            dll_present,
+            dll_path,
             enabled: inner.enabled,
             active,
             adapter_name: TUN_ADAPTER_NAME,
@@ -304,16 +378,22 @@ impl TunController {
     }
 
     pub fn set_enabled(&self, enabled: bool) -> Result<bool> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             if !enabled {
                 self.shutdown();
                 return Ok(false);
             }
 
-            if !windows::is_elevated() {
+            if !Self::is_elevated() {
+                #[cfg(windows)]
                 let err = eyre!(
                     "TUN mode requires Administrator privileges. Restart Dispatch as Administrator first."
+                );
+                #[cfg(target_os = "linux")]
+                let err = eyre!(
+                    "TUN mode requires root or CAP_NET_ADMIN. {}",
+                    Self::elevation_hint()
                 );
                 self.inner
                     .lock()
@@ -330,15 +410,19 @@ impl TunController {
                 inner.cfg.clone()
             };
 
-            let Some(dll_path) = wintun_dll::resolve_dll_path(cfg.wintun_dll.as_deref()) else {
-                let err = eyre!(
-                    "wintun.dll not found. Download wintun-{WINTUN_VERSION}.zip from {WINTUN_DOWNLOAD_URL} and import it in Configuration or run `dispatch tun-setup <path-to-zip>`."
-                );
-                self.inner
-                    .lock()
-                    .expect("tun controller poisoned")
-                    .last_error = Some(err.to_string());
-                return Err(err);
+            #[cfg(windows)]
+            let dll_path = match wintun_dll::resolve_dll_path(cfg.wintun_dll.as_deref()) {
+                Some(path) => path,
+                None => {
+                    let err = eyre!(
+                        "wintun.dll not found. Download wintun-{WINTUN_VERSION}.zip from {WINTUN_DOWNLOAD_URL} and import it in Configuration or run `dispatch tun-setup <path-to-zip>`."
+                    );
+                    self.inner
+                        .lock()
+                        .expect("tun controller poisoned")
+                        .last_error = Some(err.to_string());
+                    return Err(err);
+                }
             };
 
             let (ipv4, ipv4_prefix) = parse_ipv4_cidr(&cfg.address)?;
@@ -380,13 +464,16 @@ impl TunController {
             let active_tcp = Arc::new(AtomicUsize::new(0));
             let active_udp = Arc::new(AtomicUsize::new(0));
 
-            let device = match windows::WintunDevice::create(
-                &dll_path,
-                ipv4,
-                ipv4_prefix,
-                ipv6_cfg,
-                cfg.mtu,
-            ) {
+            #[cfg(windows)]
+            let device_res: Result<Box<dyn TunDevice>> =
+                windows::WintunDevice::create(&dll_path, ipv4, ipv4_prefix, ipv6_cfg, cfg.mtu)
+                    .map(|dev| Box::new(dev) as Box<dyn TunDevice>);
+            #[cfg(target_os = "linux")]
+            let device_res: Result<Box<dyn TunDevice>> =
+                linux::LinuxTunDevice::create(ipv4, ipv4_prefix, ipv6_cfg, cfg.mtu)
+                    .map(|dev| Box::new(dev) as Box<dyn TunDevice>);
+
+            let device = match device_res {
                 Ok(dev) => dev,
                 Err(err) => {
                     self.inner
@@ -427,13 +514,10 @@ impl TunController {
                 }
             };
 
-            // TUN supersedes Windows System Proxy for all apps; disable it cleanly if currently on.
+            // TUN supersedes system proxy for all apps; disable it cleanly if currently on.
             if self.proxy_ctrl.is_enabled() {
                 if let Err(err) = self.proxy_ctrl.set_enabled(false) {
-                    tracing::warn!(
-                        "Failed to disable Windows system proxy while enabling TUN: {}",
-                        err
-                    );
+                    tracing::warn!("Failed to disable system proxy while enabling TUN: {}", err);
                 }
             }
 
@@ -453,10 +537,12 @@ impl TunController {
             );
             Ok(true)
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             if enabled {
-                Err(eyre!("TUN mode (Wintun) is only supported on Windows"))
+                Err(eyre!(
+                    "TUN mode is currently supported on Windows and Linux"
+                ))
             } else {
                 Ok(false)
             }
@@ -464,7 +550,7 @@ impl TunController {
     }
 
     pub fn shutdown(&self) {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             let running = {
                 let mut inner = self.inner.lock().expect("tun controller poisoned");

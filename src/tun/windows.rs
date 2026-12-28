@@ -23,7 +23,10 @@ use windows_sys::Win32::{
     UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
 };
 
-use super::{clear_active_tun_identity, set_active_tun_identity, TUN_ADAPTER_NAME};
+use super::{
+    clear_active_tun_identity, set_active_tun_identity, should_capture_ip_packet, TunDevice,
+    TunPacketReader, TunPacketWriter, TUN_ADAPTER_NAME,
+};
 
 // Deterministic GUID so Windows reuses the same virtual adapter instead of creating "Dispatch 2", etc.
 const DISPATCH_ADAPTER_GUID: u128 = 0xD15A_7C40_4B12_4E91_9F03_0000_0000_0001;
@@ -194,6 +197,47 @@ impl WintunDevice {
             created_routes,
             if_index,
         })
+    }
+}
+
+struct WintunReader(Arc<wintun::Session>);
+
+impl TunPacketReader for WintunReader {
+    fn recv_packet(&mut self) -> Option<Vec<u8>> {
+        loop {
+            let pkt = self.0.receive_blocking().ok()?;
+            let bytes = pkt.bytes();
+            if should_capture_ip_packet(bytes) {
+                return Some(bytes.to_vec());
+            }
+        }
+    }
+}
+
+struct WintunWriter(Arc<wintun::Session>);
+
+impl TunPacketWriter for WintunWriter {
+    fn send_packet(&self, pkt: &[u8]) {
+        if pkt.len() > u16::MAX as usize {
+            return;
+        }
+        if let Ok(mut send_pkt) = self.0.allocate_send_packet(pkt.len() as u16) {
+            send_pkt.bytes_mut().copy_from_slice(pkt);
+            self.0.send_packet(send_pkt);
+        }
+    }
+}
+
+impl TunDevice for WintunDevice {
+    fn spawn_io(&self, _mtu: u16) -> Result<(Box<dyn TunPacketReader>, Box<dyn TunPacketWriter>)> {
+        Ok((
+            Box::new(WintunReader(Arc::clone(&self.session))),
+            Box::new(WintunWriter(Arc::clone(&self.session))),
+        ))
+    }
+
+    fn shutdown(&self) {
+        let _ = self.session.shutdown();
     }
 }
 

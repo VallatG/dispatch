@@ -635,15 +635,15 @@
 
     <div class="card section" id="tunConfigCard" style="display:none;">
       <div class="section-head">
-        <h2>TUN Mode (All Apps &mdash; Windows)</h2>
+        <h2 id="tunConfigTitle">TUN Mode (All Apps)</h2>
         <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
           <span id="tunAdminBadge" class="badge badge-info">Admin: ...</span>
           <span id="tunDllBadge" class="badge badge-info">Wintun DLL: ...</span>
           <span id="tunStateBadge" class="badge badge-info">OFF</span>
         </div>
       </div>
-      <div class="sub" style="margin-bottom:10px;">
-        Captures TCP &amp; UDP traffic from apps that ignore the Windows proxy (Steam, Epic Games, Battle.net, EA App, CLI tools, etc.) using a temporary Wintun virtual adapter. Your physical network adapters are never modified and all routes are cleaned up automatically on exit or crash. Enabling TUN automatically disables the Windows system proxy (the local SOCKS/HTTP proxy stays available).
+      <div id="tunConfigDesc" class="sub" style="margin-bottom:10px;">
+        Captures TCP &amp; UDP traffic from apps that ignore proxy settings (Steam, Epic Games, Battle.net, EA App, CLI tools, etc.).
       </div>
       <div id="tunDllSetupBox" style="display:none; background:var(--panel-alt); border:1px solid var(--border); border-radius:8px; padding:12px; margin-bottom:10px;">
         <div style="font-size:13px; margin-bottom:6px;">
@@ -666,6 +666,7 @@
         <label class="check-item" style="margin:0;"><input id="cfgTun" type="checkbox" /> Enable TUN mode on start</label>
         <button id="relaunchAdminBtn" type="button" class="small" style="display:none;">Restart as Administrator</button>
       </div>
+      <div id="tunElevationHint" class="strategy-hint" style="display:none; margin-top:6px;"></div>
       <div id="tunLastError" class="sub" style="color:#fca5a5; display:none;"></div>
     </div>
 
@@ -1339,6 +1340,10 @@ function syncTunUi(st) {
     return;
   }
 
+  const isLinuxTun = st.backend === "linux-tun";
+  const needsDriver = !!st.requires_driver;
+  const canRelaunch = !!st.can_relaunch_admin;
+
   if (headerBtn) {
     headerBtn.style.display = "inline-block";
     headerBtn.classList.toggle("active", !!st.active);
@@ -1346,28 +1351,52 @@ function syncTunUi(st) {
       headerBtn.textContent = "TUN Mode: ON";
       headerBtn.title = `Capturing all TCP/UDP traffic on ${st.adapter_name} (${st.tun_ip || ""})`;
     } else if (!st.is_admin) {
-      headerBtn.textContent = "TUN Mode: Admin req.";
-      headerBtn.title = "Restart Dispatch as Administrator to enable TUN mode";
-    } else if (!st.dll_present) {
+      headerBtn.textContent = isLinuxTun ? "TUN Mode: Root/cap" : "TUN Mode: Admin req.";
+      headerBtn.title = st.elevation_hint || "Elevated privileges required to enable TUN mode";
+    } else if (needsDriver && !st.dll_present) {
       headerBtn.textContent = "TUN Mode: Setup";
       headerBtn.title = "Import wintun-0.14.1.zip in Configuration to enable TUN mode";
     } else {
       headerBtn.textContent = "TUN Mode: OFF";
-      headerBtn.title = "Capture all apps (Steam, Epic, CLI, etc.) via Wintun";
+      headerBtn.title = isLinuxTun
+        ? "Capture all apps via Linux /dev/net/tun"
+        : "Capture all apps (Steam, Epic, CLI, etc.) via Wintun";
     }
   }
 
   if (card) card.style.display = "block";
+  const titleEl = document.getElementById("tunConfigTitle");
+  if (titleEl) {
+    titleEl.textContent = isLinuxTun
+      ? "TUN Mode (All Apps \u2014 Linux /dev/net/tun)"
+      : "TUN Mode (All Apps \u2014 Windows Wintun)";
+  }
+  const descEl = document.getElementById("tunConfigDesc");
+  if (descEl) {
+    descEl.textContent = isLinuxTun
+      ? "Captures TCP & UDP traffic from apps that ignore proxy settings (Steam, game launchers, CLI tools, etc.) using /dev/net/tun and isolated policy routing (fwmark). Your physical interfaces and main routing table are never modified, and routes are cleaned up automatically on exit or crash."
+      : "Captures TCP & UDP traffic from apps that ignore the Windows proxy (Steam, Epic Games, Battle.net, EA App, CLI tools, etc.) using a temporary Wintun virtual adapter. Your physical network adapters are never modified and all routes are cleaned up automatically on exit or crash. Enabling TUN automatically disables the Windows system proxy (the local SOCKS/HTTP proxy stays available).";
+  }
+
   const adminBadge = document.getElementById("tunAdminBadge");
   if (adminBadge) {
-    adminBadge.textContent = st.is_admin ? "Admin: Yes" : "Admin: No";
+    if (isLinuxTun) {
+      adminBadge.textContent = st.is_admin ? "CAP_NET_ADMIN / root: Yes" : "CAP_NET_ADMIN / root: No";
+    } else {
+      adminBadge.textContent = st.is_admin ? "Admin: Yes" : "Admin: No";
+    }
     adminBadge.className = "badge " + (st.is_admin ? "badge-ok" : "badge-warn");
   }
   const dllBadge = document.getElementById("tunDllBadge");
   if (dllBadge) {
-    dllBadge.textContent = st.dll_present ? "Wintun DLL: Installed" : "Wintun DLL: Missing";
-    dllBadge.className = "badge " + (st.dll_present ? "badge-ok" : "badge-warn");
-    dllBadge.title = st.dll_path || "";
+    if (needsDriver) {
+      dllBadge.style.display = "inline-block";
+      dllBadge.textContent = st.dll_present ? "Wintun DLL: Installed" : "Wintun DLL: Missing";
+      dllBadge.className = "badge " + (st.dll_present ? "badge-ok" : "badge-warn");
+      dllBadge.title = st.dll_path || "";
+    } else {
+      dllBadge.style.display = "none";
+    }
   }
   const stateBadge = document.getElementById("tunStateBadge");
   if (stateBadge) {
@@ -1376,7 +1405,7 @@ function syncTunUi(st) {
   }
 
   const setupBox = document.getElementById("tunDllSetupBox");
-  if (setupBox) setupBox.style.display = st.dll_present ? "none" : "block";
+  if (setupBox) setupBox.style.display = (needsDriver && !st.dll_present) ? "block" : "none";
   const dlLink = document.getElementById("tunDownloadLink");
   if (dlLink && st.download_url) dlLink.href = st.download_url;
   const zipName = document.getElementById("tunZipName");
@@ -1385,7 +1414,18 @@ function syncTunUi(st) {
   if (shaEl && st.expected_sha256) shaEl.textContent = st.expected_sha256;
 
   const relaunchBtn = document.getElementById("relaunchAdminBtn");
-  if (relaunchBtn) relaunchBtn.style.display = st.is_admin ? "none" : "inline-block";
+  if (relaunchBtn) relaunchBtn.style.display = (!st.is_admin && canRelaunch) ? "inline-block" : "none";
+
+  const elevHint = document.getElementById("tunElevationHint");
+  if (elevHint) {
+    if (!st.is_admin && !canRelaunch && st.elevation_hint) {
+      elevHint.textContent = st.elevation_hint;
+      elevHint.style.display = "block";
+    } else {
+      elevHint.textContent = "";
+      elevHint.style.display = "none";
+    }
+  }
 
   const errEl = document.getElementById("tunLastError");
   if (errEl) {
@@ -1895,12 +1935,12 @@ document.getElementById("tunModeBtn").addEventListener("click", async () => {
   showError("");
   const st = currentTunStatus;
   if (!st || !st.supported) return;
-  if (!st.active && (!st.is_admin || !st.dll_present)) {
+  if (!st.active && (!st.is_admin || (st.requires_driver && !st.dll_present))) {
     switchTab("config");
-    if (!st.dll_present) {
+    if (st.requires_driver && !st.dll_present) {
       showError("Import the official wintun-0.14.1.zip file below first.");
     } else if (!st.is_admin) {
-      showError("Restart Dispatch as Administrator to enable TUN mode.");
+      showError(st.elevation_hint || "Elevated privileges required to enable TUN mode.");
     }
     return;
   }
@@ -1908,7 +1948,12 @@ document.getElementById("tunModeBtn").addEventListener("click", async () => {
     const res = await postJson("/api/tun", { enabled: !st.active });
     if (res.tun) syncTunUi(res.tun);
     if (res.enabled) {
-      showOk("TUN mode enabled: capturing all TCP/UDP traffic (Windows system proxy disabled).");
+      if (res.tun && res.tun.backend === "wintun") {
+        showOk("TUN mode enabled: capturing all TCP/UDP traffic (Windows system proxy disabled).");
+      } else {
+        const name = (res.tun && res.tun.adapter_name) || "dispatch0";
+        showOk(`TUN mode enabled: capturing all TCP/UDP traffic on ${name}.`);
+      }
     } else {
       showOk("TUN mode disabled and virtual adapter removed.");
     }

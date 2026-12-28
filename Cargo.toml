@@ -1,6 +1,6 @@
 [package]
 name = "dispatch-proxy"
-version = "0.4.0"
+version = "0.5.0"
 authors = ["Alexandre Kirszenberg <alex@kirszenberg.com>", "VallatG"]
 edition = "2021"
 rust-version = "1.91"
@@ -59,10 +59,12 @@ windows-sys = { version = "0.59", features = [
   "Win32_UI_WindowsAndMessaging",
 ] }
 wintun = "0.5"
-netstack-smoltcp = "0.2"
-futures-util = "0.3"
 sha2 = "0.10"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+netstack-smoltcp = "0.2"
+futures-util = "0.3"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

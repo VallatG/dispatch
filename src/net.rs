@@ -23,7 +23,7 @@ pub fn bind_socket(addr: IpAddr, if_index: Option<u32>) -> std::io::Result<TcpSo
     }
 
     if let Some(idx) = if_index.filter(|&i| i != 0) {
-        apply_tcp_unicast_if(&socket, addr, idx);
+        apply_tcp_unicast_if(&socket, addr, idx)?;
     }
 
     socket.bind((addr, 0).into())?;
@@ -51,7 +51,7 @@ pub fn bind_udp_socket(addr: IpAddr, if_index: Option<u32>) -> std::io::Result<U
     }
 
     if let Some(idx) = if_index.filter(|&i| i != 0) {
-        apply_udp_unicast_if(&socket, addr, idx);
+        apply_udp_unicast_if(&socket, addr, idx)?;
     }
 
     socket.bind(&SocketAddr::new(addr, 0).into())?;
@@ -70,15 +70,17 @@ pub fn disable_socket_inheritance(raw_socket: u64) {
 }
 
 #[cfg(windows)]
-fn apply_tcp_unicast_if(socket: &TcpSocket, addr: IpAddr, if_index: u32) {
+fn apply_tcp_unicast_if(socket: &TcpSocket, addr: IpAddr, if_index: u32) -> std::io::Result<()> {
     use std::os::windows::io::AsRawSocket;
     set_windows_unicast_if(socket.as_raw_socket(), addr, if_index);
+    Ok(())
 }
 
 #[cfg(windows)]
-fn apply_udp_unicast_if(socket: &Socket, addr: IpAddr, if_index: u32) {
+fn apply_udp_unicast_if(socket: &Socket, addr: IpAddr, if_index: u32) -> std::io::Result<()> {
     use std::os::windows::io::AsRawSocket;
     set_windows_unicast_if(socket.as_raw_socket(), addr, if_index);
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -126,21 +128,27 @@ fn set_windows_unicast_if(raw_socket: u64, addr: IpAddr, if_index: u32) {
 }
 
 #[cfg(unix)]
-fn apply_tcp_unicast_if(socket: &TcpSocket, addr: IpAddr, if_index: u32) {
+fn apply_tcp_unicast_if(socket: &TcpSocket, addr: IpAddr, if_index: u32) -> std::io::Result<()> {
     use std::os::unix::io::AsRawFd;
-    set_unix_unicast_if(socket.as_raw_fd(), addr, if_index);
+    set_unix_unicast_if(socket.as_raw_fd(), addr, if_index)
 }
 
 #[cfg(unix)]
-fn apply_udp_unicast_if(socket: &Socket, addr: IpAddr, if_index: u32) {
+fn apply_udp_unicast_if(socket: &Socket, addr: IpAddr, if_index: u32) -> std::io::Result<()> {
     use std::os::unix::io::AsRawFd;
-    set_unix_unicast_if(socket.as_raw_fd(), addr, if_index);
+    set_unix_unicast_if(socket.as_raw_fd(), addr, if_index)
 }
 
 #[cfg(target_os = "linux")]
-fn set_unix_unicast_if(fd: std::os::unix::io::RawFd, addr: IpAddr, if_index: u32) {
+fn set_unix_unicast_if(
+    fd: std::os::unix::io::RawFd,
+    addr: IpAddr,
+    if_index: u32,
+) -> std::io::Result<()> {
     // SO_BINDTOIFINDEX (Linux 5.7+)
     const SO_BINDTOIFINDEX: libc::c_int = 62;
+    let tun_active = crate::tun::active_tun_if_index() != 0;
+
     let idx: libc::c_uint = if_index;
     let res = unsafe {
         libc::setsockopt(
@@ -153,6 +161,15 @@ fn set_unix_unicast_if(fd: std::os::unix::io::RawFd, addr: IpAddr, if_index: u32
     };
     if res != 0 {
         let err = std::io::Error::last_os_error();
+        if tun_active {
+            tracing::warn!(
+                "SO_BINDTOIFINDEX failed while TUN mode is active for {} (if_index={}): {}",
+                addr,
+                if_index,
+                err
+            );
+            return Err(err);
+        }
         tracing::debug!(
             "SO_BINDTOIFINDEX failed for {} (if_index={}): {}",
             addr,
@@ -160,10 +177,39 @@ fn set_unix_unicast_if(fd: std::os::unix::io::RawFd, addr: IpAddr, if_index: u32
             err
         );
     }
+
+    if tun_active {
+        let mark: libc::c_uint = crate::tun::LINUX_TUN_FWMARK;
+        let mark_res = unsafe {
+            libc::setsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_MARK,
+                (&mark as *const libc::c_uint).cast(),
+                std::mem::size_of::<libc::c_uint>() as libc::socklen_t,
+            )
+        };
+        if mark_res != 0 {
+            let err = std::io::Error::last_os_error();
+            tracing::warn!(
+                "SO_MARK failed while TUN mode is active for {} (if_index={}): {}",
+                addr,
+                if_index,
+                err
+            );
+            return Err(err);
+        }
+    }
+
+    Ok(())
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-fn set_unix_unicast_if(fd: std::os::unix::io::RawFd, addr: IpAddr, if_index: u32) {
+fn set_unix_unicast_if(
+    fd: std::os::unix::io::RawFd,
+    addr: IpAddr,
+    if_index: u32,
+) -> std::io::Result<()> {
     const IP_BOUND_IF: libc::c_int = 25;
     const IPV6_BOUND_IF: libc::c_int = 125;
 
@@ -190,19 +236,30 @@ fn set_unix_unicast_if(fd: std::os::unix::io::RawFd, addr: IpAddr, if_index: u32
             err
         );
     }
+    Ok(())
 }
 
 #[cfg(all(
     unix,
     not(any(target_os = "linux", target_os = "macos", target_os = "ios"))
 ))]
-fn set_unix_unicast_if(_fd: std::os::unix::io::RawFd, _addr: IpAddr, _if_index: u32) {}
+fn set_unix_unicast_if(
+    _fd: std::os::unix::io::RawFd,
+    _addr: IpAddr,
+    _if_index: u32,
+) -> std::io::Result<()> {
+    Ok(())
+}
 
 #[cfg(not(any(windows, unix)))]
-fn apply_tcp_unicast_if(_socket: &TcpSocket, _addr: IpAddr, _if_index: u32) {}
+fn apply_tcp_unicast_if(_socket: &TcpSocket, _addr: IpAddr, _if_index: u32) -> std::io::Result<()> {
+    Ok(())
+}
 
 #[cfg(not(any(windows, unix)))]
-fn apply_udp_unicast_if(_socket: &Socket, _addr: IpAddr, _if_index: u32) {}
+fn apply_udp_unicast_if(_socket: &Socket, _addr: IpAddr, _if_index: u32) -> std::io::Result<()> {
+    Ok(())
+}
 
 pub fn is_dispatch_tun_interface(iface: &NetworkInterface) -> bool {
     if iface
@@ -243,12 +300,33 @@ pub fn find_interface_index(ip: IpAddr, interfaces: &[NetworkInterface]) -> Opti
         .filter(|&idx| idx != 0)
 }
 
+fn can_bind_local_ip(addr: IpAddr) -> bool {
+    let Ok(socket) = (match addr {
+        IpAddr::V4(_) => TcpSocket::new_v4(),
+        IpAddr::V6(_) => TcpSocket::new_v6(),
+    }) else {
+        return false;
+    };
+
+    if socket.set_reuseaddr(true).is_err() {
+        return false;
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawSocket;
+        disable_socket_inheritance(socket.as_raw_socket());
+    }
+
+    socket.bind((addr, 0).into()).is_ok()
+}
+
 pub fn get_valid_addresses(addresses: &[Addr]) -> Vec<IpAddr> {
     addresses
         .iter()
         .map(|addr| addr.ip())
         .filter(|addr| !is_local_address(addr))
-        .filter(|addr| bind_socket(*addr, None).is_ok())
+        .filter(|addr| can_bind_local_ip(*addr))
         .collect()
 }
 
